@@ -1,0 +1,23 @@
+{
+  "name": "whopays-online",
+  "version": "1.0.0",
+  "description": "今天誰買單 — 多人線上即時同步派對抽籤遊戲（Node.js + Socket.IO + 真隨機引擎）",
+  "type": "module",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=18.17.0"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node test/verify.mjs"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "qrcode": "^1.5.4",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.1"
+  }
+}

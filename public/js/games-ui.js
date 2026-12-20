@@ -1,0 +1,737 @@
+import { sound } from './sound.js';
+
+const animMemory = {
+  wheelSpinKey: null,
+  wheelAngle: 0,
+  wheelRaf: null,
+  horseKey: null,
+  horseRaf: null
+};
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function getPlayer(roomState, pid) {
+  return roomState.players.find((p) => p.id === pid);
+}
+
+function canControl(roomState, meId, targetPid) {
+  if (meId === targetPid) return true;
+  if (meId === roomState.hostId) {
+    const target = getPlayer(roomState, targetPid);
+    if (!target || target.isLocalProxy || !target.connected) return true;
+  }
+  return false;
+}
+
+export function resetAnimations() {
+  if (animMemory.wheelRaf) cancelAnimationFrame(animMemory.wheelRaf);
+  if (animMemory.horseRaf) cancelAnimationFrame(animMemory.horseRaf);
+  animMemory.wheelRaf = null;
+  animMemory.horseRaf = null;
+}
+
+export function renderGameStage(container, roomState, meId, sendAction) {
+  const gs = roomState.gameState;
+  if (!gs) {
+    resetAnimations();
+    container.innerHTML = `
+      <div class="empty-stage">
+        <div class="empty-emoji">🎉</div>
+        <p>請由房主選好玩法並點擊「開始本局」，全房間將即時同步進入遊戲！</p>
+        <p class="muted small">若想先單人試玩，可在下方點「+ 範例朋友」快速開局。</p>
+      </div>
+    `;
+    return;
+  }
+
+  switch (gs.gameType) {
+    case 'ladder':
+      renderLadder(container, roomState, gs, meId, sendAction);
+      break;
+    case 'wheel':
+      renderWheel(container, roomState, gs, meId, sendAction);
+      break;
+    case 'cards':
+      renderCards(container, roomState, gs, meId, sendAction);
+      break;
+    case 'password':
+      renderPassword(container, roomState, gs, meId, sendAction);
+      break;
+    case 'dice':
+      renderDice(container, roomState, gs, meId, sendAction);
+      break;
+    case 'horse':
+      renderHorse(container, roomState, gs, meId, sendAction);
+      break;
+    case 'bomb':
+      renderBomb(container, roomState, gs, meId, sendAction);
+      break;
+    case 'crocodile':
+      renderCrocodile(container, roomState, gs, meId, sendAction);
+      break;
+    case 'scratch':
+      renderScratch(container, roomState, gs, meId, sendAction);
+      break;
+    default:
+      container.innerHTML = `<p class="muted">未知玩法</p>`;
+  }
+}
+
+/* ============================================================
+ * 1. 爬梯子（Ladder）
+ * ============================================================ */
+function renderLadder(container, roomState, gs, meId, sendAction) {
+  const { ladder } = gs;
+  const isHost = meId === roomState.hostId;
+  const cols = ladder.cols;
+  const rows = ladder.rows;
+
+  const topBtnsHtml = ladder.playerOrder
+    .map((pid) => {
+      const p = getPlayer(roomState, pid);
+      const revealed = ladder.revealedIds.includes(pid);
+      const style = revealed ? `background:${p.color};border-color:${p.color};` : `border-color:${p.color};`;
+      const disabled = revealed || gs.status === 'finished' || (!canControl(roomState, meId, pid) && !isHost);
+      return `<button class="ladder-player-btn ${revealed ? 'revealed' : ''}" data-pid="${pid}" style="${style}" ${disabled ? 'disabled' : ''}>
+        ${escapeHtml(p?.name || '?')}
+      </button>`;
+    })
+    .join('');
+
+  const W = 600;
+  const H = 260;
+  const padX = W / (cols * 2);
+  const colX = (c) => padX + (c * (W - padX * 2)) / Math.max(1, cols - 1);
+  const rowY = (r) => 12 + (r * (H - 24)) / rows;
+
+  let svgLines = '';
+  for (let c = 0; c < cols; c++) {
+    const x = colX(c);
+    svgLines += `<line x1="${x}" y1="${rowY(0)}" x2="${x}" y2="${rowY(rows)}" stroke="#cbd5e1" stroke-width="5" stroke-linecap="round" />`;
+  }
+  for (const r of ladder.rungs) {
+    const y = rowY(r.row);
+    svgLines += `<line x1="${colX(r.col)}" y1="${y}" x2="${colX(r.col + 1)}" y2="${y}" stroke="#cbd5e1" stroke-width="5" stroke-linecap="round" />`;
+  }
+  for (const pid of ladder.revealedIds) {
+    const p = getPlayer(roomState, pid);
+    const pts = ladder.revealedPaths[pid] || [];
+    if (pts.length > 1) {
+      const d = pts.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${colX(pt.col)} ${rowY(pt.row)}`).join(' ');
+      svgLines += `<path d="${d}" fill="none" stroke="${p?.color || '#d7362a'}" stroke-width="6" stroke-linejoin="round" stroke-linecap="round" opacity="0.92" />`;
+    }
+  }
+
+  const bottomSlotsHtml = Array.from({ length: cols }, (_, c) => {
+    const info = ladder.revealedExits[c];
+    if (!info) return `<div class="ladder-exit">？</div>`;
+    const p = getPlayer(roomState, info.playerId);
+    if (info.isLoser) {
+      return `<div class="ladder-exit loser">💸 ${escapeHtml(p?.name)} 買單</div>`;
+    }
+    return `<div class="ladder-exit safe">✓ ${escapeHtml(p?.name)} 免單</div>`;
+  }).join('');
+
+  container.innerHTML = `
+    <div class="turn-banner">
+      <span>🪜 點擊上方名字沿梯子往下走，走到「買單」出口的人中獎！</span>
+      ${isHost && gs.status !== 'finished' ? `<button id="btnLadderRevealAll" class="btn btn-sm btn-gold">✨ 全部揭曉</button>` : ''}
+    </div>
+    <div class="ladder-wrap">
+      <div class="ladder-top-btns" style="grid-template-columns: repeat(${cols}, 1fr);">${topBtnsHtml}</div>
+      <svg class="ladder-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${svgLines}</svg>
+      <div class="ladder-bottom-slots" style="grid-template-columns: repeat(${cols}, 1fr);">${bottomSlotsHtml}</div>
+    </div>
+  `;
+
+  container.querySelectorAll('.ladder-player-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('revealOne', { playerId: btn.dataset.pid });
+    });
+  });
+
+  const btnAll = container.querySelector('#btnLadderRevealAll');
+  if (btnAll) {
+    btnAll.addEventListener('click', () => {
+      sound.click();
+      sendAction('revealAll', {});
+    });
+  }
+}
+
+/* ============================================================
+ * 2. 轉盤（Wheel）
+ * ============================================================ */
+function drawWheelCanvas(canvas, segments, angleDeg) {
+  const ctx = canvas.getContext('2d');
+  const size = canvas.width;
+  const cx = size / 2;
+  const cy = size / 2;
+  const r = size / 2 - 8;
+
+  ctx.clearRect(0, 0, size, size);
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate((angleDeg * Math.PI) / 180);
+
+  const totalW = segments.reduce((s, x) => s + (x.displayWeight || 1), 0);
+  let startRad = -Math.PI / 2;
+  segments.forEach((seg) => {
+    const span = ((seg.displayWeight || 1) / totalW) * Math.PI * 2;
+    const endRad = startRad + span;
+
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, r, startRad, endRad);
+    ctx.closePath();
+    ctx.fillStyle = seg.color;
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+
+    const mid = startRad + span / 2;
+    ctx.save();
+    ctx.rotate(mid);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 22px "Noto Sans TC", sans-serif';
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = 4;
+    ctx.fillText(seg.name.slice(0, 8), r - 18, 8);
+    ctx.restore();
+
+    startRad = endRad;
+  });
+
+  ctx.beginPath();
+  ctx.arc(0, 0, 26, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = '#d7362a';
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function renderWheel(container, roomState, gs, meId, sendAction) {
+  const { wheel } = gs;
+  const isHost = meId === roomState.hostId;
+  const eliminatedHtml = wheel.eliminated.length
+    ? `<div class="muted small">🎉 已安全逃脫免單：${wheel.eliminated.map((e) => escapeHtml(e.name)).join('、')}</div>`
+    : '';
+
+  container.innerHTML = `
+    <div class="turn-banner">
+      <span>🎡 ${wheel.mode === 'elimination' ? '淘汰制：轉到的人安全免單，最後留下的中獎！' : '轉到誰，誰中獎（扇形大小依倍率分配）！'}</span>
+      ${
+        isHost && !wheel.spinning && wheel.eliminated.length === 0 && gs.status !== 'finished'
+          ? `<div class="pill-group">
+              <button class="pill-btn ${wheel.mode === 'normal' ? 'active' : ''}" data-wmode="normal">轉到誰，誰中獎</button>
+              <button class="pill-btn ${wheel.mode === 'elimination' ? 'active' : ''}" data-wmode="elimination">淘汰制</button>
+            </div>`
+          : ''
+      }
+    </div>
+    <div class="wheel-layout">
+      <div class="wheel-canvas-wrap">
+        <div class="wheel-pointer"></div>
+        <canvas id="wheelCanvas" width="520" height="520"></canvas>
+      </div>
+      ${eliminatedHtml}
+      ${wheel.lastPicked && !wheel.spinning ? `<strong>指針停在：${escapeHtml(wheel.lastPicked.name)}！</strong>` : ''}
+      <button id="btnSpinWheel" class="btn btn-primary btn-lg" style="max-width:260px;" ${wheel.spinning || gs.status === 'finished' ? 'disabled' : ''}>
+        ${wheel.spinning ? '🌀 旋轉中...' : '🎡 轉！'}
+      </button>
+    </div>
+  `;
+
+  const canvas = container.querySelector('#wheelCanvas');
+  const spinKey = `${gs.roundNumber}_${wheel.spinId}`;
+
+  if (wheel.spinning && animMemory.wheelSpinKey !== spinKey) {
+    animMemory.wheelSpinKey = spinKey;
+    const startAngle = wheel.currentAngle;
+    const endAngle = wheel.targetAngle;
+    const duration = wheel.durationMs || 4500;
+    const t0 = performance.now();
+    let lastTickStep = -1;
+
+    const animate = (now) => {
+      const elapsed = now - t0;
+      const p = Math.min(1, elapsed / duration);
+      const eased = 1 - Math.pow(1 - p, 4);
+      const cur = startAngle + (endAngle - startAngle) * eased;
+      animMemory.wheelAngle = cur;
+      drawWheelCanvas(canvas, wheel.remaining, cur);
+
+      const tickStep = Math.floor(cur / 36);
+      if (tickStep !== lastTickStep) {
+        lastTickStep = tickStep;
+        sound.tick();
+      }
+      if (p < 1) {
+        animMemory.wheelRaf = requestAnimationFrame(animate);
+      }
+    };
+    animMemory.wheelRaf = requestAnimationFrame(animate);
+  } else {
+    const angle = wheel.spinning ? animMemory.wheelAngle : wheel.currentAngle;
+    drawWheelCanvas(canvas, wheel.remaining, angle);
+  }
+
+  container.querySelectorAll('[data-wmode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('setMode', { mode: btn.dataset.wmode });
+    });
+  });
+
+  const btnSpin = container.querySelector('#btnSpinWheel');
+  if (btnSpin) {
+    btnSpin.addEventListener('click', () => {
+      sound.click();
+      sendAction('spin', {});
+    });
+  }
+}
+
+/* ============================================================
+ * 3. 抽牌（Cards）
+ * ============================================================ */
+function renderCards(container, roomState, gs, meId, sendAction) {
+  const { cards } = gs;
+  const currentPid = cards.turnOrder[cards.turnIndex];
+  const currentPlayer = getPlayer(roomState, currentPid);
+  const myTurn = gs.status !== 'finished' && canControl(roomState, meId, currentPid);
+
+  const cardsHtml = cards.items
+    .map((c) => {
+      let cls = 'playing-card';
+      let content = `<span>？</span><small style="font-size:0.75rem;opacity:0.85;">第 ${c.index + 1} 張</small>`;
+      if (c.flipped) {
+        const who = getPlayer(roomState, c.flippedBy);
+        cls += c.kind === 'loser' ? ' flipped loser' : ' flipped safe';
+        content = `<span>${escapeHtml(c.label)}</span><small style="font-size:0.74rem;opacity:0.8;">${who ? escapeHtml(who.name) : ''}</small>`;
+      }
+      const disabled = c.flipped || gs.status === 'finished' || !myTurn;
+      return `<button class="${cls}" data-cidx="${c.index}" ${disabled ? 'disabled' : ''}>${content}</button>`;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner ${myTurn ? 'my-turn' : ''}">
+      <span>🃏 ${gs.status === 'finished' ? '抽牌結束！' : `輪到 <strong style="color:${currentPlayer?.color}">${escapeHtml(currentPlayer?.name)}</strong> 翻牌${myTurn ? '（輪到你啦！）' : ''}`}</span>
+      <span class="muted small">${escapeHtml(cards.lastLog)}</span>
+    </div>
+    <div class="cards-grid">${cardsHtml}</div>
+  `;
+
+  container.querySelectorAll('.playing-card').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('flipCard', { cardIndex: Number(btn.dataset.cidx) });
+    });
+  });
+}
+
+/* ============================================================
+ * 4. 終極密碼（Password）
+ * ============================================================ */
+function renderPassword(container, roomState, gs, meId, sendAction) {
+  const { password } = gs;
+  const isHost = meId === roomState.hostId;
+  const currentPid = password.turnOrder[password.turnIndex];
+  const currentPlayer = getPlayer(roomState, currentPid);
+  const myTurn = gs.status !== 'finished' && canControl(roomState, meId, currentPid);
+
+  const rangeBtns =
+    isHost && password.logs.length === 0 && gs.status !== 'finished'
+      ? `<div class="pill-group" style="justify-content:center;margin-top:8px;">
+          ${[30, 50, 100, 200, 500]
+            .map(
+              (v) =>
+                `<button class="pill-btn ${password.initialMax === v ? 'active' : ''}" data-pwmax="${v}">1~${v}</button>`
+            )
+            .join('')}
+        </div>`
+      : '';
+
+  const logsHtml = password.logs
+    .map(
+      (l) => `
+      <div class="pw-log-item">
+        <span><strong style="color:${l.playerColor}">${escapeHtml(l.playerName)}</strong> 猜了 <strong>${l.guess}</strong></span>
+        <span class="muted">${escapeHtml(l.note)}</span>
+      </div>`
+    )
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner ${myTurn ? 'my-turn' : ''}">
+      <span>🔢 ${gs.status === 'finished' ? '密碼已猜中！' : `輪到 <strong style="color:${currentPlayer?.color}">${escapeHtml(currentPlayer?.name)}</strong> 猜數字${myTurn ? '（輪到你啦！）' : ''}`}</span>
+      <span class="muted small">${escapeHtml(password.hint)}</span>
+    </div>
+
+    <div class="password-range-hero">
+      <div class="muted small">目前安全區間</div>
+      <div class="range-numbers">${password.min} ～ ${password.max}</div>
+      ${rangeBtns}
+    </div>
+
+    ${
+      gs.status !== 'finished'
+        ? `<form id="pwGuessForm" class="password-input-row">
+            <input id="pwGuessInput" type="number" min="${password.min}" max="${password.max}" placeholder="輸入 ${password.min} ~ ${password.max}" ${myTurn ? '' : 'disabled'} required />
+            <button type="submit" class="btn btn-primary" ${myTurn ? '' : 'disabled'}>猜！</button>
+          </form>`
+        : ''
+    }
+
+    <div class="password-logs">${logsHtml || '<p class="muted small" style="text-align:center;">尚無人猜測</p>'}</div>
+  `;
+
+  container.querySelectorAll('[data-pwmax]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('setRange', { max: Number(btn.dataset.pwmax) });
+    });
+  });
+
+  const form = container.querySelector('#pwGuessForm');
+  if (form) {
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = Number(container.querySelector('#pwGuessInput').value);
+      sound.click();
+      sendAction('guess', { number: val });
+    });
+  }
+}
+
+/* ============================================================
+ * 5. 骰子比大小（Dice）
+ * ============================================================ */
+function renderDice(container, roomState, gs, meId, sendAction) {
+  const { dice } = gs;
+  const isHost = meId === roomState.hostId;
+  const dieFaces = ['', '⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
+
+  const cardsHtml = dice.activeIds
+    .map((pid) => {
+      const p = getPlayer(roomState, pid);
+      const r = dice.rolls[pid];
+      const canRoll = !r && gs.status !== 'finished' && canControl(roomState, meId, pid);
+      return `
+        <div class="dice-card" style="border-top: 4px solid ${p?.color};">
+          <strong style="color:${p?.color};">${escapeHtml(p?.name)}</strong>
+          ${
+            r
+              ? `<div class="dice-pair">
+                  <div class="die-box" title="${r.d1}">${dieFaces[r.d1] || r.d1}</div>
+                  <div class="die-box" title="${r.d2}">${dieFaces[r.d2] || r.d2}</div>
+                </div>
+                <div class="dice-total">總計 ${r.total} 點</div>`
+              : `<div class="dice-pair"><div class="die-box">?</div><div class="die-box">?</div></div>
+                <button class="btn btn-sm btn-primary btn-roll-one" data-pid="${pid}" ${canRoll ? '' : 'disabled'}>🎲 擲骰子</button>`
+          }
+        </div>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner">
+      <span>🎲 ${escapeHtml(dice.log)}</span>
+      ${isHost && gs.status !== 'finished' ? `<button id="btnDiceAll" class="btn btn-sm btn-gold">🎲 全部一起擲</button>` : ''}
+    </div>
+    <div class="dice-grid">${cardsHtml}</div>
+  `;
+
+  container.querySelectorAll('.btn-roll-one').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('rollOne', { playerId: btn.dataset.pid });
+    });
+  });
+
+  const btnAll = container.querySelector('#btnDiceAll');
+  if (btnAll) {
+    btnAll.addEventListener('click', () => {
+      sound.click();
+      sendAction('rollAll', {});
+    });
+  }
+}
+
+/* ============================================================
+ * 6. 賽馬（Horse Race）
+ * ============================================================ */
+function renderHorse(container, roomState, gs, meId, sendAction) {
+  const { horse } = gs;
+  const lanesHtml = horse.racers
+    .map((r) => {
+      const finalRank = gs.status === 'finished' ? horse.rankings.indexOf(r.id) + 1 : null;
+      const startLeft = gs.status === 'finished' ? 'calc(100% - 108px)' : '6px';
+      return `
+        <div class="horse-lane">
+          <div class="finish-line"></div>
+          <div class="horse-runner" id="horse_${r.id}" style="background:${r.color};left:${startLeft};">
+            🏇 ${escapeHtml(r.name)}${finalRank ? ` #${finalRank}` : ''}
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner">
+      <span>🏇 每人一匹馬，最後一個衝過終點線的人中獎！</span>
+      ${!horse.started ? `<button id="btnHorseStart" class="btn btn-primary btn-sm">🏁 開跑！</button>` : ''}
+    </div>
+    <div class="horse-track">${lanesHtml}</div>
+    <div class="horse-event-feed">${horse.started && gs.status !== 'finished' ? '🏁 比賽進行中！全員同步衝刺！' : ''}</div>
+  `;
+
+  const btnStart = container.querySelector('#btnHorseStart');
+  if (btnStart) {
+    btnStart.addEventListener('click', () => {
+      sound.click();
+      sendAction('startRace', {});
+    });
+  }
+
+  const raceKey = `${gs.roundNumber}_horse_${horse.started}`;
+  if (horse.started && horse.frames.length > 1 && gs.status !== 'finished' && animMemory.horseKey !== raceKey) {
+    animMemory.horseKey = raceKey;
+    const frames = horse.frames;
+    const tickMs = 90;
+    const totalDur = frames.length * tickMs;
+    const t0 = performance.now();
+
+    const stepAnim = (now) => {
+      const elapsed = now - t0;
+      const fIdx = Math.min(frames.length - 1, Math.floor(elapsed / tickMs));
+      const frame = frames[fIdx];
+      for (const r of horse.racers) {
+        const el = container.querySelector(`#horse_${r.id}`);
+        if (el) {
+          const pct = frame[r.id] ?? 0;
+          el.style.left = `calc(${(pct * 0.84).toFixed(1)}% + 6px)`;
+        }
+      }
+      if (elapsed < totalDur) {
+        animMemory.horseRaf = requestAnimationFrame(stepAnim);
+      }
+    };
+    animMemory.horseRaf = requestAnimationFrame(stepAnim);
+  }
+}
+
+/* ============================================================
+ * 7. 炸彈傳遞（Bomb Pass）
+ * ============================================================ */
+function renderBomb(container, roomState, gs, meId, sendAction) {
+  const { bomb } = gs;
+  const holder = getPlayer(roomState, bomb.holderId);
+  const myTurn = gs.status !== 'finished' && canControl(roomState, meId, bomb.holderId);
+  const heatTexts = ['🟢 引信冷卻', '🟡 開始發燙', '🟠 冒出黑煙！', '🔴 隨時會爆炸！！'];
+
+  const ringHtml = bomb.order
+    .map((pid) => {
+      const p = getPlayer(roomState, pid);
+      const active = pid === bomb.holderId;
+      return `<span class="bomb-seat ${active ? 'active' : ''}" style="${active ? `background:${p.color};border-color:${p.color};` : ''}">
+        ${active ? '💣 ' : ''}${escapeHtml(p?.name)}
+      </span>`;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner ${myTurn ? 'my-turn' : ''}">
+      <span>💣 已傳遞 <strong>${bomb.passCount}</strong> 次｜${heatTexts[bomb.heatLevel] || heatTexts[0]}</span>
+      <span class="muted small">${escapeHtml(bomb.lastLog)}</span>
+    </div>
+    <div class="bomb-stage">
+      <div class="bomb-orb heat-${bomb.heatLevel}">
+        ${bomb.exploded ? '💥' : '💣'}
+      </div>
+      <div>目前持有：<strong style="color:${holder?.color};font-size:1.25rem;">${escapeHtml(holder?.name)}</strong></div>
+      <div class="bomb-ring">${ringHtml}</div>
+      ${
+        gs.status !== 'finished'
+          ? `<button id="btnBombNext" class="btn btn-primary btn-lg" style="max-width:240px;" ${myTurn ? '' : 'disabled'}>👉 傳出去！</button>`
+          : ''
+      }
+    </div>
+  `;
+
+  const btnNext = container.querySelector('#btnBombNext');
+  if (btnNext) {
+    btnNext.addEventListener('click', () => {
+      sound.click();
+      sendAction('passBomb', {});
+    });
+  }
+}
+
+/* ============================================================
+ * 8. 鱷魚拔牙（Crocodile Teeth）
+ * ============================================================ */
+function renderCrocodile(container, roomState, gs, meId, sendAction) {
+  const { crocodile } = gs;
+  const currentPid = crocodile.turnOrder[crocodile.turnIndex];
+  const currentPlayer = getPlayer(roomState, currentPid);
+  const myTurn = gs.status !== 'finished' && canControl(roomState, meId, currentPid);
+
+  const teethHtml = crocodile.teeth
+    .map((t) => {
+      const cls = ['tooth-btn', t.pressed ? 'pressed' : '', t.bit ? 'bit' : ''].join(' ');
+      const disabled = t.pressed || gs.status === 'finished' || !myTurn;
+      return `<button class="${cls}" data-tidx="${t.index}" ${disabled ? 'disabled' : ''}>
+        ${t.bit ? '💥' : t.index + 1}
+      </button>`;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner ${myTurn ? 'my-turn' : ''}">
+      <span>🐊 ${gs.status === 'finished' ? '鱷魚咬下去啦！' : `輪到 <strong style="color:${currentPlayer?.color}">${escapeHtml(currentPlayer?.name)}</strong> 按牙齒${myTurn ? '（輪到你啦！）' : ''}`}</span>
+      <span class="muted small">${escapeHtml(crocodile.lastLog)}</span>
+    </div>
+    <div class="croc-stage">
+      <div class="croc-mouth-box ${crocodile.bitten ? 'bitten' : ''}">
+        <div class="croc-eyes"><span>👁️</span><span style="color:#fff;font-weight:800;font-size:0.85rem;">🐊 共 10 顆牙齒</span><span>👁️</span></div>
+        <div class="teeth-grid">${teethHtml}</div>
+      </div>
+    </div>
+  `;
+
+  container.querySelectorAll('.tooth-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('pressTooth', { toothIndex: Number(btn.dataset.tidx) });
+    });
+  });
+}
+
+/* ============================================================
+ * 9. 刮刮樂（Scratch Card）
+ * ============================================================ */
+function renderScratch(container, roomState, gs, meId, sendAction) {
+  const { scratch } = gs;
+  const isHost = meId === roomState.hostId;
+
+  const cardsHtml = scratch.cards
+    .map((c) => {
+      const canScratch = !c.scratched && gs.status !== 'finished' && (canControl(roomState, meId, c.playerId) || isHost);
+      const underText = !c.scratched
+        ? '？？？'
+        : c.outcome === 'loser'
+          ? '💸 買單！'
+          : '🎉 免單';
+      const underCls = !c.scratched ? '' : c.outcome === 'loser' ? 'loser' : 'safe';
+
+      return `
+        <div class="scratch-card" style="border-top: 4px solid ${c.playerColor};">
+          <strong style="color:${c.playerColor};">${escapeHtml(c.playerName)}</strong>
+          <div class="scratch-box">
+            <div class="scratch-under ${underCls}">${underText}</div>
+            ${!c.scratched ? `<canvas class="scratch-canvas" data-pid="${c.playerId}" data-can="${canScratch ? '1' : '0'}" width="240" height="120"></canvas>` : ''}
+          </div>
+          ${
+            !c.scratched && canScratch
+              ? `<button class="btn btn-xs btn-outline btn-quick-scratch" data-pid="${c.playerId}">✨ 直接刮開</button>`
+              : `<span class="muted tiny">${c.scratched ? '已揭曉' : '等待本人刮開'}</span>`
+          }
+        </div>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner">
+      <span>🎫 每人一張刮刮卡，滑動刮開銀漆出現「買單」者中獎！</span>
+      ${isHost && gs.status !== 'finished' ? `<button id="btnScratchAll" class="btn btn-sm btn-gold">✨ 全部刮開</button>` : ''}
+    </div>
+    <div class="scratch-grid">${cardsHtml}</div>
+  `;
+
+  container.querySelectorAll('.btn-quick-scratch').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('scratchReveal', { playerId: btn.dataset.pid });
+    });
+  });
+
+  const btnAll = container.querySelector('#btnScratchAll');
+  if (btnAll) {
+    btnAll.addEventListener('click', () => {
+      sound.click();
+      sendAction('scratchRevealAll', {});
+    });
+  }
+
+  container.querySelectorAll('.scratch-canvas').forEach((canvas) => {
+    const ctx = canvas.getContext('2d');
+    const canScratch = canvas.dataset.can === '1';
+    const pid = canvas.dataset.pid;
+
+    const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+    grad.addColorStop(0, '#cbd5e1');
+    grad.addColorStop(0.5, '#94a3b8');
+    grad.addColorStop(1, '#cbd5e1');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = '#334155';
+    ctx.font = 'bold 18px "Noto Sans TC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(canScratch ? '👆 滑動刮開銀漆' : '🔒 等待本人刮開', canvas.width / 2, canvas.height / 2 + 6);
+
+    if (!canScratch) return;
+
+    let drawing = false;
+    let strokes = 0;
+    let triggered = false;
+
+    const scratchAt = (e) => {
+      if (!drawing || triggered) return;
+      const rect = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      const x = ((clientX - rect.left) / rect.width) * canvas.width;
+      const y = ((clientY - rect.top) / rect.height) * canvas.height;
+
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.beginPath();
+      ctx.arc(x, y, 22, 0, Math.PI * 2);
+      ctx.fill();
+
+      strokes++;
+      if (strokes >= 14) {
+        triggered = true;
+        sound.click();
+        sendAction('scratchReveal', { playerId: pid });
+      }
+    };
+
+    canvas.addEventListener('pointerdown', (e) => {
+      drawing = true;
+      canvas.setPointerCapture(e.pointerId);
+      scratchAt(e);
+    });
+    canvas.addEventListener('pointermove', scratchAt);
+    canvas.addEventListener('pointerup', () => { drawing = false; });
+    canvas.addEventListener('pointercancel', () => { drawing = false; });
+  });
+}

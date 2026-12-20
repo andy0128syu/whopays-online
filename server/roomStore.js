@@ -1,0 +1,336 @@
+import { randomBytes } from 'node:crypto';
+import { cryptoInt, cryptoShuffle } from './randomEngine.js';
+
+export const GAME_LIST = [
+  { id: 'ladder', name: '爬梯子', icon: '🪜', desc: '點擊上方名字沿梯子往下走，走到「買單」出口者中獎。' },
+  { id: 'wheel', name: '轉盤', icon: '🎡', desc: '扇形大小依倍率分配，支援一般決勝與淘汰制！' },
+  { id: 'cards', name: '抽牌', icon: '🃏', desc: '牌堆藏有 1 張「買單」牌，輪流翻開，抽中者中獎！' },
+  { id: 'password', name: '終極密碼', icon: '🔢', desc: '依序猜測縮小範圍，猜中隱藏數字者中獎（不套用倍率）。' },
+  { id: 'dice', name: '骰子比大小', icon: '🎲', desc: '每人擲兩顆骰子，總和最小者中獎（平手進入延長賽）！' },
+  { id: 'horse', name: '賽馬', icon: '🏇', desc: '每人一匹對應色標賽馬，最後一個衝過終點線者買單！' },
+  { id: 'bomb', name: '炸彈傳遞', icon: '💣', desc: '引信長度未知，依序傳遞，在手中引爆者中獎！' },
+  { id: 'crocodile', name: '鱷魚拔牙', icon: '🐊', desc: '共 10 顆牙齒，輪流按壓，觸發鱷魚咬下者買單！' },
+  { id: 'scratch', name: '刮刮樂', icon: '🎫', desc: '每人一張刮刮卡，刮開銀漆出現「買單」者中獎！' }
+];
+
+export const MULTIPLIER_STEPS = [0, 0.5, 1, 1.5, 2, 3, 5];
+
+export const PLAYER_COLORS = [
+  '#d7362a',
+  '#e59b12',
+  '#2563eb',
+  '#ea580c',
+  '#7c3aed',
+  '#059669',
+  '#db2777',
+  '#0891b2',
+  '#4f46e5',
+  '#65a30d'
+];
+
+const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+const rooms = new Map();
+
+function generateRoomCode() {
+  for (let i = 0; i < 100; i++) {
+    let code = '';
+    for (let j = 0; j < 4; j++) {
+      code += ROOM_CODE_CHARS[cryptoInt(0, ROOM_CODE_CHARS.length - 1)];
+    }
+    if (!rooms.has(code)) return code;
+  }
+  return randomBytes(3).toString('hex').toUpperCase();
+}
+
+function generateId(prefix = 'p') {
+  return `${prefix}_${randomBytes(6).toString('hex')}`;
+}
+
+function pickUnusedColor(players) {
+  const used = new Set(players.map((p) => p.color));
+  for (const c of PLAYER_COLORS) {
+    if (!used.has(c)) return c;
+  }
+  return PLAYER_COLORS[players.length % PLAYER_COLORS.length];
+}
+
+export function createRoom({ hostName, socketId }) {
+  const code = generateRoomCode();
+  const hostPlayer = {
+    id: generateId('p'),
+    token: randomBytes(12).toString('hex'),
+    name: sanitizeName(hostName) || '房主',
+    color: PLAYER_COLORS[0],
+    multiplier: 1,
+    isHost: true,
+    isLocalProxy: false,
+    connected: true,
+    socketId
+  };
+
+  const room = {
+    code,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    hostId: hostPlayer.id,
+    players: [hostPlayer],
+    matchConfig: {
+      winMode: 'single', // 'single' | 'first2' | 'first3'
+      gameSwitchMode: 'fixed', // 'fixed' | 'random' | 'sequential'
+      selectedGame: 'ladder',
+      wheelMode: 'normal', // 'normal' | 'elimination'
+      passwordMax: 100
+    },
+    matchState: {
+      roundNumber: 0,
+      hits: {},
+      targetHits: 1,
+      finishedMatch: false
+    },
+    gameState: null,
+    totalPayCounts: {},
+    history: []
+  };
+
+  rooms.set(code, room);
+  return { room, player: hostPlayer };
+}
+
+export function getRoom(code) {
+  if (!code) return null;
+  return rooms.get(String(code).trim().toUpperCase()) || null;
+}
+
+export function sanitizeName(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 14);
+}
+
+export function joinRoom(code, { name, socketId, token }) {
+  const room = getRoom(code);
+  if (!room) return { error: '找不到這個房間，請確認房號是否正確。' };
+
+  if (token) {
+    const existing = room.players.find((p) => p.token === token);
+    if (existing) {
+      existing.connected = true;
+      existing.socketId = socketId;
+      room.updatedAt = Date.now();
+      return { room, player: existing, reconnected: true };
+    }
+  }
+
+  if (room.players.length >= 10) {
+    return { error: '房間已滿（上限 10 人）。' };
+  }
+
+  const cleanName = sanitizeName(name);
+  if (!cleanName) {
+    return { error: '請輸入暱稱再加入房間。' };
+  }
+
+  let finalName = cleanName;
+  let suffix = 2;
+  while (room.players.some((p) => p.name === finalName)) {
+    finalName = `${cleanName.slice(0, 11)}${suffix}`;
+    suffix++;
+  }
+
+  const player = {
+    id: generateId('p'),
+    token: randomBytes(12).toString('hex'),
+    name: finalName,
+    color: pickUnusedColor(room.players),
+    multiplier: 1,
+    isHost: false,
+    isLocalProxy: false,
+    connected: true,
+    socketId
+  };
+
+  room.players.push(player);
+  room.updatedAt = Date.now();
+  return { room, player, reconnected: false };
+}
+
+export function addLocalProxyPlayers(room, rawNames) {
+  const names = String(rawNames || '')
+    .split(/[,，、\n]+/)
+    .map((s) => sanitizeName(s))
+    .filter(Boolean);
+
+  if (names.length === 0) {
+    return { error: '請輸入至少一位玩家名稱。' };
+  }
+
+  const added = [];
+  for (const raw of names) {
+    if (room.players.length >= 10) break;
+    let finalName = raw;
+    let suffix = 2;
+    while (room.players.some((p) => p.name === finalName)) {
+      finalName = `${raw.slice(0, 11)}${suffix}`;
+      suffix++;
+    }
+    const p = {
+      id: generateId('p'),
+      token: randomBytes(8).toString('hex'),
+      name: finalName,
+      color: pickUnusedColor(room.players),
+      multiplier: 1,
+      isHost: false,
+      isLocalProxy: true,
+      connected: true,
+      socketId: null
+    };
+    room.players.push(p);
+    added.push(p);
+  }
+  room.updatedAt = Date.now();
+  return { added };
+}
+
+export function removePlayer(room, targetPlayerId) {
+  const idx = room.players.findIndex((p) => p.id === targetPlayerId);
+  if (idx === -1) return { error: '找不到該玩家。' };
+  if (room.players.length <= 1) {
+    return { error: '房間內至少需要保留 1 位玩家。' };
+  }
+  const [removed] = room.players.splice(idx, 1);
+  if (removed.id === room.hostId) {
+    assignNewHost(room);
+  }
+  room.updatedAt = Date.now();
+  return { removed };
+}
+
+export function handleDisconnect(socketId) {
+  for (const room of rooms.values()) {
+    const player = room.players.find((p) => p.socketId === socketId);
+    if (!player) continue;
+    player.connected = false;
+    player.socketId = null;
+    room.updatedAt = Date.now();
+    return { room, player };
+  }
+  return null;
+}
+
+export function assignNewHost(room) {
+  const nextOnline = room.players.find((p) => !p.isLocalProxy && p.connected);
+  const fallback = nextOnline || room.players.find((p) => !p.isLocalProxy) || room.players[0];
+  for (const p of room.players) {
+    p.isHost = fallback ? p.id === fallback.id : false;
+  }
+  room.hostId = fallback ? fallback.id : null;
+}
+
+export function updateMultiplier(room, playerId, deltaOrValue, isExact = false) {
+  const player = room.players.find((p) => p.id === playerId);
+  if (!player) return;
+  if (isExact) {
+    if (MULTIPLIER_STEPS.includes(deltaOrValue)) {
+      player.multiplier = deltaOrValue;
+    }
+  } else {
+    const curIdx = MULTIPLIER_STEPS.indexOf(player.multiplier);
+    const idx = curIdx === -1 ? 2 : curIdx;
+    const nextIdx = Math.max(0, Math.min(MULTIPLIER_STEPS.length - 1, idx + deltaOrValue));
+    player.multiplier = MULTIPLIER_STEPS[nextIdx];
+  }
+  room.updatedAt = Date.now();
+}
+
+export function resetAllMultipliers(room) {
+  for (const p of room.players) {
+    p.multiplier = 1;
+  }
+  room.updatedAt = Date.now();
+}
+
+export function shufflePlayersOrder(room) {
+  room.players = cryptoShuffle(room.players);
+  room.updatedAt = Date.now();
+}
+
+export function clearProxyPlayers(room) {
+  room.players = room.players.filter((p) => !p.isLocalProxy || p.id === room.hostId);
+  room.updatedAt = Date.now();
+}
+
+export function resetMatchProgress(room) {
+  const mode = room.matchConfig.winMode;
+  let targetHits = 1;
+  if (mode === 'first2') targetHits = 2;
+  else if (mode === 'first3') targetHits = 3;
+
+  room.matchState = {
+    roundNumber: 0,
+    hits: {},
+    targetHits,
+    finishedMatch: false
+  };
+  room.gameState = null;
+  room.updatedAt = Date.now();
+}
+
+export function clearHistory(room) {
+  room.totalPayCounts = {};
+  room.history = [];
+  room.updatedAt = Date.now();
+}
+
+/**
+ * 計算介面顯示用的單局中獎百分比（個人倍率 / 全員總倍率）
+ */
+export function computeDisplayedProbabilities(players) {
+  const total = players.reduce((s, p) => s + (p.multiplier > 0 ? p.multiplier : 0), 0);
+  const probs = {};
+  for (const p of players) {
+    if (p.multiplier <= 0 || total <= 0) probs[p.id] = 0;
+    else probs[p.id] = Math.round((p.multiplier / total) * 100);
+  }
+  return probs;
+}
+
+export function serializeRoomForClient(room, sanitizeGameFn) {
+  const displayedProbs = computeDisplayedProbabilities(room.players);
+
+  return {
+    code: room.code,
+    hostId: room.hostId,
+    players: room.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      color: p.color,
+      multiplier: p.multiplier,
+      displayedProb: displayedProbs[p.id] ?? 0,
+      isHost: p.isHost,
+      isLocalProxy: p.isLocalProxy,
+      connected: p.connected
+    })),
+    matchConfig: { ...room.matchConfig },
+    matchState: {
+      roundNumber: room.matchState.roundNumber,
+      hits: { ...room.matchState.hits },
+      targetHits: room.matchState.targetHits,
+      finishedMatch: room.matchState.finishedMatch
+    },
+    gameState: room.gameState ? sanitizeGameFn(room.gameState) : null,
+    totalPayCounts: { ...room.totalPayCounts },
+    history: room.history.slice(0, 30),
+    gameList: GAME_LIST
+  };
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [code, room] of rooms.entries()) {
+    if (now - room.updatedAt > 6 * 60 * 60 * 1000) {
+      rooms.delete(code);
+    }
+  }
+}, 30 * 60 * 1000).unref();

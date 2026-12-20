@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>今天誰買單｜多人線上同樂版</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- 即時表情彈幕層 -->
+  <div id="emoteLayer" class="emote-layer" aria-hidden="true"></div>
+  <!-- 全域 Toast 通知 -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- 頂部經典紅金橫幅 -->
+  <header class="hero-header">
+    <div class="hero-inner">
+      <div class="hero-title-row">
+        <div>
+          <h1>今天誰買單 <span class="badge-online">線上多人同樂版</span></h1>
+          <p class="hero-sub">開房掃碼即刻連線，輸入在場的人、調好倍率，9 種經典玩法同步開戰！</p>
+        </div>
+        <div class="hero-actions">
+          <button id="btnSoundToggle" class="icon-pill-btn" title="切換音效">🔊 音效開</button>
+          <button id="btnQrModal" class="icon-pill-btn hidden" title="邀請朋友掃描 QR Code">📱 邀請加入</button>
+          <button id="btnLeaveRoom" class="icon-pill-btn danger-ghost hidden" title="離開目前房間">🚪 離開</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 雲端連線／喚醒友善狀態列 -->
+    <div id="connBanner" class="conn-banner hidden">
+      ⏳ 正在連線至遊戲伺服器（若為免費雲端首次開啟，喚醒約需 20～40 秒，請稍候）…
+    </div>
+
+    <!-- ==================== 1. 大廳畫面 ==================== -->
+    <section id="lobbyView" class="lobby-view">
+      <div class="lobby-grid">
+        <div class="card lobby-card">
+          <div class="card-tag">👑 當房主</div>
+          <h2>建立新房間</h2>
+          <p class="muted">產生專屬 4 碼房號與 QR Code，邀請現場或遠端朋友用手機一起加入。</p>
+          <form id="createRoomForm" class="stack-form">
+            <label class="field-label" for="hostNameInput">你的暱稱</label>
+            <input id="hostNameInput" type="text" maxlength="14" placeholder="例如：小明" required />
+            <button type="submit" class="btn btn-primary btn-lg">🚀 建立派對房間</button>
+          </form>
+        </div>
+
+        <div class="card lobby-card">
+          <div class="card-tag gold">🚪 加入戰局</div>
+          <h2>加入朋友的房間</h2>
+          <p class="muted">輸入房主提供的 4 碼房號，或直接透過分享連結一鍵入座。</p>
+          <form id="joinRoomForm" class="stack-form">
+            <div class="two-col-inputs">
+              <div>
+                <label class="field-label" for="joinCodeInput">房號（4 碼）</label>
+                <input id="joinCodeInput" type="text" maxlength="6" placeholder="例如：A7K9" required class="uppercase-input" />
+              </div>
+              <div>
+                <label class="field-label" for="joinNameInput">你的暱稱</label>
+                <input id="joinNameInput" type="text" maxlength="14" placeholder="例如：雅婷" required />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-gold btn-lg">🎯 立即加入房間</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="card feature-strip">
+        <div class="feature-item">
+          <span class="feature-icon">📱</span>
+          <div>
+            <strong>多人即時同步連線</strong>
+            <p>支援手機掃描 QR Code 進房，大家輪流親自操作並同步觀看開獎動畫。</p>
+          </div>
+        </div>
+        <div class="feature-item">
+          <span class="feature-icon">⚖️</span>
+          <div>
+            <strong>自由調整倍率與壽星保護</strong>
+            <p>支援壽星 0% 與 0.5×～5× 多段倍率，即時試算每人單局中獎百分比。</p>
+          </div>
+        </div>
+        <div class="feature-item">
+          <span class="feature-icon">🎮</span>
+          <div>
+            <strong>9 種經典聚會玩法</strong>
+            <p>爬梯子、轉盤、抽牌、終極密碼、骰子、賽馬、炸彈、鱷魚拔牙、刮刮樂一次到位。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 2. 房間遊戲主畫面 ==================== -->
+    <section id="roomView" class="room-view hidden">
+      <!-- 房間頂部狀態條 -->
+      <div class="card room-bar">
+        <div class="room-bar-left">
+          <div class="room-code-box">
+            <span class="room-code-label">房號</span>
+            <strong id="roomCodeDisplay">----</strong>
+            <button id="btnCopyInvite" class="btn btn-sm btn-outline">📋 複製邀請連結</button>
+          </div>
+          <div id="meBadge" class="me-badge"></div>
+        </div>
+        <div class="emote-bar">
+          <span class="emote-hint">彈幕互動：</span>
+          <button class="emote-btn" data-emoji="😱" data-text="快爆了！">😱</button>
+          <button class="emote-btn" data-emoji="🙏" data-text="拜託別抽我">🙏</button>
+          <button class="emote-btn" data-emoji="🔥" data-text="太刺激啦">🔥</button>
+          <button class="emote-btn" data-emoji="😂" data-text="哈哈哈">😂</button>
+          <button class="emote-btn" data-emoji="💸" data-text="感謝乾爹！">💸</button>
+        </div>
+      </div>
+
+      <!-- 主遊戲舞台區 -->
+      <section class="card game-stage-card">
+        <div class="stage-top-bar">
+          <div class="stage-title-wrap">
+            <h2 id="stageTitle">選擇一種玩法開戰！</h2>
+            <div id="stageBadges" class="stage-badges"></div>
+          </div>
+          <div class="stage-actions" id="stageHostControls">
+            <button id="btnStartRound" class="btn btn-primary">🚀 開始本局</button>
+            <button id="btnResetMatch" class="btn btn-outline btn-sm hidden">🔄 重新開戰</button>
+          </div>
+        </div>
+
+        <!-- 多局決戰進度條 -->
+        <div id="matchProgressBar" class="match-progress-bar hidden"></div>
+
+        <!-- 9 種遊戲動態渲染容器 -->
+        <div id="gameStage" class="game-stage">
+          <div class="empty-stage">
+            <div class="empty-emoji">🎉</div>
+            <p>請由房主選好玩法並點擊「開始本局」，全房間將即時同步進入遊戲！</p>
+            <p class="muted small">若想先單人試玩，可在下方點「+ 範例朋友」快速開局。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 玩法分頁與決戰設定 -->
+      <section class="card">
+        <div class="section-head">
+          <h3>🎮 選擇玩法與決戰規則</h3>
+          <button id="btnRandomGame" class="btn btn-sm btn-gold host-only">🎲 隨機選玩法</button>
+        </div>
+
+        <div id="gameTabs" class="game-tabs"></div>
+
+        <div class="config-rows">
+          <div class="config-group">
+            <span class="config-label">勝負條件：</span>
+            <div class="pill-group" id="winModeGroup">
+              <button class="pill-btn" data-win="single">單局決勝</button>
+              <button class="pill-btn" data-win="first2">先中 2 次</button>
+              <button class="pill-btn" data-win="first3">先中 3 次</button>
+            </div>
+          </div>
+          <div class="config-group">
+            <span class="config-label">每局切換：</span>
+            <div class="pill-group" id="switchModeGroup">
+              <button class="pill-btn" data-switch="fixed">固定玩法</button>
+              <button class="pill-btn" data-switch="random">每局隨機換</button>
+              <button class="pill-btn" data-switch="sequential">依序輪流</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 玩家與倍率設定卡片 -->
+      <section class="card">
+        <div class="section-head">
+          <h3>👥 在場玩家與倍率 <span id="playerCountTag" class="count-tag">0 / 10 人</span></h3>
+          <div class="inline-btns host-only">
+            <button id="btnSampleFriends" class="btn btn-xs btn-gold">+ 範例朋友</button>
+            <button id="btnResetMultipliers" class="btn btn-xs btn-outline">倍率全部 1×</button>
+            <button id="btnShufflePlayers" class="btn btn-xs btn-outline">打亂順序</button>
+          </div>
+        </div>
+
+        <div id="playerList" class="player-list"></div>
+
+        <form id="addProxyForm" class="add-proxy-form host-only">
+          <input id="proxyNameInput" type="text" placeholder="加代打玩家（逗號分隔，如：阿華,佳佳）" />
+          <button type="submit" class="btn btn-sm btn-primary">加入</button>
+        </form>
+        <p class="muted tiny">
+          提示：朋友用手機掃碼即可親自操作；沒帶手機者可由房主加入「代打名單」一起同樂。調到最低為「🎂 壽星 0%」，最高可調至 5×。
+        </p>
+      </section>
+
+      <!-- 統計與最近紀錄 -->
+      <div class="two-col-layout">
+        <section class="card">
+          <div class="section-head">
+            <h3>📊 累計買單次數</h3>
+          </div>
+          <div id="statsChart" class="stats-chart">
+            <p class="muted small">尚無買單紀錄，快開始第一局吧！</p>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="section-head">
+            <h3>📜 最近紀錄</h3>
+            <button id="btnClearHistory" class="btn btn-xs btn-outline host-only">清除紀錄</button>
+          </div>
+          <div id="historyList" class="history-list">
+            <p class="muted small">尚無對戰紀錄。</p>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== 結算彈窗 Modal ==================== -->
+  <div id="resultModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div id="modalHeaderTag" class="modal-header-tag">本局結算</div>
+      <div id="modalBody" class="modal-body"></div>
+      <div class="modal-footer">
+        <button id="btnModalNext" class="btn btn-primary host-only">🚀 再來一場</button>
+        <button id="btnModalClose" class="btn btn-outline">關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== QR Code 邀請彈窗 ==================== -->
+  <div id="qrModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card qr-modal-card">
+      <div class="modal-header-tag">📱 掃碼加入房間</div>
+      <div class="qr-content">
+        <p class="muted small">請朋友用手機相機掃描下方 QR Code，或直接輸入房號 <strong id="qrRoomCode">----</strong></p>
+        <div class="qr-img-wrap">
+          <img id="qrImage" alt="房間 QR Code" />
+        </div>
+        <div class="qr-url-box">
+          <input id="qrUrlInput" type="text" readonly />
+          <button id="btnQrCopy" class="btn btn-sm btn-primary">複製</button>
+        </div>
+        <p id="qrLanTip" class="muted tiny"></p>
+      </div>
+      <div class="modal-footer">
+        <button id="btnQrClose" class="btn btn-outline">關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
