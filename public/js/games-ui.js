@@ -73,6 +73,10 @@ export function renderGameStage(container, roomState, meId, sendAction) {
     animMemory.stopwatchRaf = null;
     animMemory.stopwatchKey = null;
   }
+  if (gs.gameType !== 'slot' && animMemory.slotRaf) {
+    cancelAnimationFrame(animMemory.slotRaf);
+    animMemory.slotRaf = null;
+  }
 
   switch (gs.gameType) {
     case 'ladder':
@@ -116,6 +120,24 @@ export function renderGameStage(container, roomState, meId, sendAction) {
       break;
     case 'pirate':
       renderPirate(container, roomState, gs, meId, sendAction);
+      break;
+    case 'reflex':
+      renderReflex(container, roomState, gs, meId, sendAction);
+      break;
+    case 'rps':
+      renderRps(container, roomState, gs, meId, sendAction);
+      break;
+    case 'minesweeper':
+      renderMinesweeper(container, roomState, gs, meId, sendAction);
+      break;
+    case 'highcard':
+      renderHighcard(container, roomState, gs, meId, sendAction);
+      break;
+    case 'minority':
+      renderMinority(container, roomState, gs, meId, sendAction);
+      break;
+    case 'potion':
+      renderPotion(container, roomState, gs, meId, sendAction);
       break;
     default:
       container.innerHTML = `<p class="muted">未知玩法</p>`;
@@ -839,32 +861,56 @@ function renderScratch(container, roomState, gs, meId, sendAction) {
 }
 
 /* ============================================================
- * 10. 命運拉霸機（Slot Machine）
+ * 10. 手動急煞拉霸機（Stop-the-Reels Interactive Slot）
  * ============================================================ */
-function renderSlot(container, roomState, gs, _meId, sendAction) {
+function renderSlot(container, roomState, gs, meId, sendAction) {
   const { slot } = gs;
-  const spinKey = `${gs.roundId}_${slot.spinId}`;
+  const isHost = meId === roomState.hostId;
+  const activeIdx = slot.activeReelIndex;
+  const currentStopperId = slot.stoppers[activeIdx];
+  const currentStopper = getPlayer(roomState, currentStopperId);
+  const myTurnToStop =
+    slot.phase === 'spinning' &&
+    activeIdx <= 2 &&
+    (canControl(roomState, meId, currentStopperId) || isHost);
 
   const renderReelContent = (sym) => {
     if (!sym) return `<div class="slot-reel-card empty">❓</div>`;
     return `<div class="slot-reel-card" style="background:${sym.color};">${escapeHtml(sym.name)}</div>`;
   };
 
+  const stopperLabels = slot.stoppers
+    .map((pid, idx) => {
+      const p = getPlayer(roomState, pid);
+      const done = Boolean(slot.reels[idx]);
+      const active = slot.phase === 'spinning' && idx === activeIdx;
+      return `<span class="mini-badge" style="${active ? 'background:#f2b51d;color:#2b1d00;border-color:#b45309;' : ''}">
+        第${idx + 1}軸：${escapeHtml(p?.name || '?')} ${done ? '✅' : active ? '👈' : ''}
+      </span>`;
+    })
+    .join('');
+
   container.innerHTML = `
-    <div class="turn-banner">
-      <span>🎰 按下拉桿啟動三軸拉霸機，開出三連線大獎的人買單！</span>
-      <span id="slotStatusText" class="muted small">${slot.phase === 'spinning' ? '🌀 命運滾輪高速轉動中…' : slot.phase === 'finished' ? '🎉 三連線大獎開出！' : '準備就緒'}</span>
+    <div class="turn-banner ${myTurnToStop ? 'my-turn' : ''}">
+      <span>🎰 ${escapeHtml(slot.lastLog)}</span>
     </div>
     <div class="slot-machine">
-      <div class="slot-top-marquee">★ LUCKY PAY SLOT ★</div>
+      <div class="slot-top-marquee">★ 手動急煞拉霸機 ★</div>
       <div class="slot-window">
-        <div class="slot-reel" id="slotReel0">${renderReelContent(slot.phase === 'finished' ? slot.reels[0] : null)}</div>
-        <div class="slot-reel" id="slotReel1">${renderReelContent(slot.phase === 'finished' ? slot.reels[1] : null)}</div>
-        <div class="slot-reel" id="slotReel2">${renderReelContent(slot.phase === 'finished' ? slot.reels[2] : null)}</div>
+        <div class="slot-reel ${slot.reels[0] ? 'locked' : ''}" id="slotReel0">${renderReelContent(slot.reels[0])}</div>
+        <div class="slot-reel ${slot.reels[1] ? 'locked' : ''}" id="slotReel1">${renderReelContent(slot.reels[1])}</div>
+        <div class="slot-reel ${slot.reels[2] ? 'locked' : ''}" id="slotReel2">${renderReelContent(slot.reels[2])}</div>
       </div>
-      <button id="btnSlotPull" class="btn btn-gold btn-lg" style="max-width:260px;" ${slot.phase !== 'ready' ? 'disabled' : ''}>
-        ${slot.phase === 'spinning' ? '🎰 滾動開獎中…' : slot.phase === 'finished' ? '🎉 已開獎' : '🕹️ 拉下拉桿！'}
-      </button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center;">${stopperLabels}</div>
+      ${
+        slot.phase === 'ready'
+          ? `<button id="btnSlotPull" class="btn btn-gold btn-lg" style="max-width:260px;">🕹️ 拉下拉桿啟動滾輪！</button>`
+          : slot.phase === 'spinning'
+            ? `<button id="btnSlotStop" class="btn-horse-sprint" style="max-width:280px;" ${myTurnToStop ? '' : 'disabled'}>
+                ${myTurnToStop ? `🛑 急煞第 ${activeIdx + 1} 軸！！` : `⏳ 等待 ${escapeHtml(currentStopper?.name)} 急煞第 ${activeIdx + 1} 軸…`}
+              </button>`
+            : `<strong style="color:#fef08a;">🎉 三軸已全數急煞完成！</strong>`
+      }
     </div>
   `;
 
@@ -876,54 +922,39 @@ function renderSlot(container, roomState, gs, _meId, sendAction) {
     });
   }
 
-  if (slot.phase === 'spinning' && animMemory.slotSpinKey !== spinKey) {
-    animMemory.slotSpinKey = spinKey;
-    if (animMemory.slotRaf) cancelAnimationFrame(animMemory.slotRaf);
+  const btnStop = container.querySelector('#btnSlotStop');
+  if (btnStop) {
+    btnStop.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (btnStop.disabled) return;
+      sound.safe();
+      sendAction('stopReel', {});
+    });
+  }
 
+  // 所有尚未煞停的滾輪維持高速滾動視覺
+  if (animMemory.slotRaf) {
+    cancelAnimationFrame(animMemory.slotRaf);
+    animMemory.slotRaf = null;
+  }
+
+  if (slot.phase === 'spinning') {
     const symbols = slot.symbols || [];
-    const delays = slot.stopDelaysMs || [1400, 2500, 4200];
-    const t0 = performance.now();
-    const lastSwap = [0, 0, 0];
-    const stopped = [false, false, false];
-    const statusEl = container.querySelector('#slotStatusText');
-
-    const step = (now) => {
-      const elapsed = now - t0;
-      let allStopped = true;
-
-      for (let i = 0; i < 3; i++) {
-        const el = container.querySelector(`#slotReel${i}`);
-        if (!el) return;
-        if (elapsed >= delays[i]) {
-          if (!stopped[i]) {
-            stopped[i] = true;
-            el.innerHTML = renderReelContent(slot.reels[i]);
-            el.classList.add('locked');
-            sound.safe();
-            if (i === 1 && statusEl) {
-              statusEl.textContent = '🔥 兩軸同人聽牌！！第三軸心跳減速中…';
-            }
-          }
-        } else {
-          allStopped = false;
-          // 第三軸在第二軸停下後進入戲劇化慢速心跳減速
-          const interval = i === 2 && elapsed > delays[1]
-            ? 85 + ((elapsed - delays[1]) / (delays[2] - delays[1])) * 260
-            : 65;
-          if (now - lastSwap[i] >= interval && symbols.length > 0) {
-            lastSwap[i] = now;
-            const sym = symbols[Math.floor(Math.random() * symbols.length)];
-            el.innerHTML = renderReelContent(sym);
-            if (i === 2 && elapsed > delays[1]) sound.tick();
-          }
+    let lastTick = 0;
+    const spinLoop = (now) => {
+      if (now - lastTick >= 70 && symbols.length > 0) {
+        lastTick = now;
+        for (let i = 0; i < 3; i++) {
+          if (slot.reels[i]) continue;
+          const el = container.querySelector(`#slotReel${i}`);
+          if (!el) return;
+          const sym = symbols[Math.floor(Math.random() * symbols.length)];
+          el.innerHTML = renderReelContent(sym);
         }
       }
-
-      if (!allStopped) {
-        animMemory.slotRaf = requestAnimationFrame(step);
-      }
+      animMemory.slotRaf = requestAnimationFrame(spinLoop);
     };
-    animMemory.slotRaf = requestAnimationFrame(step);
+    animMemory.slotRaf = requestAnimationFrame(spinLoop);
   }
 }
 
@@ -1219,6 +1250,311 @@ function renderPirate(container, roomState, gs, meId, sendAction) {
     btn.addEventListener('click', () => {
       sound.click();
       sendAction('stab', { slotIndex: Number(btn.dataset.sidx) });
+    });
+  });
+}
+
+/* ============================================================
+ * 15. 閃電搶答（Reflex Test）
+ * ============================================================ */
+function renderReflex(container, roomState, gs, meId, sendAction) {
+  const { reflex } = gs;
+  const isHost = meId === roomState.hostId;
+  const myPart = reflex.participants.find((p) => p.id === meId);
+  const myDone = myPart && reflex.order.includes(meId);
+
+  const padCls =
+    reflex.phase === 'waiting'
+      ? 'reflex-pad red'
+      : reflex.phase === 'green'
+        ? 'reflex-pad green'
+        : 'reflex-pad idle';
+
+  const padLabel =
+    reflex.phase === 'ready'
+      ? '⏳ 等待房主開始'
+      : reflex.phase === 'waiting'
+        ? '🔴 紅燈！千萬別按！'
+        : reflex.phase === 'green'
+          ? myDone
+            ? `✅ 你已逃脫（${reflex.reactions[meId]}ms）！`
+            : '🟢 綠燈！！快按逃脫！！'
+          : '🏁 本局結束';
+
+  const boardHtml = reflex.participants
+    .map((p) => {
+      const ms = reflex.reactions[p.id];
+      const rank = reflex.order.indexOf(p.id) + 1;
+      let status = '<span class="muted">等待中</span>';
+      if (reflex.falseStartBy === p.id) status = '<strong style="color:#dc2626;">🚨 偷跑犯規！</strong>';
+      else if (ms !== undefined) status = `<strong style="color:#059669;">#${rank}｜${ms}ms</strong>`;
+      else if (reflex.phase === 'finished') status = '<strong style="color:#dc2626;">🐢 墊底未按</strong>';
+      return `<div class="sw-player-chip" style="border-left:4px solid ${p.color};">
+        <strong style="color:${p.color};">${escapeHtml(p.name)}</strong><span>${status}</span>
+      </div>`;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner">
+      <span>⚡ ${escapeHtml(reflex.lastLog)}</span>
+      ${isHost && reflex.phase === 'ready' ? `<button id="btnReflexStart" class="btn btn-primary btn-sm">🚦 開始紅綠燈！</button>` : ''}
+    </div>
+    <div style="text-align:center;margin-bottom:14px;">
+      <button id="btnReflexPad" class="${padCls}" ${!myPart || reflex.phase === 'ready' || reflex.phase === 'finished' || myDone ? 'disabled' : ''}>
+        ${padLabel}
+      </button>
+    </div>
+    <div class="sw-board">${boardHtml}</div>
+  `;
+
+  const btnStart = container.querySelector('#btnReflexStart');
+  if (btnStart) {
+    btnStart.addEventListener('click', () => {
+      sound.click();
+      sendAction('start', {});
+    });
+  }
+
+  const btnPad = container.querySelector('#btnReflexPad');
+  if (btnPad && myPart) {
+    btnPad.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (btnPad.disabled) return;
+      if (reflex.phase === 'waiting') sound.boom();
+      else sound.safe();
+      sendAction('press', { playerId: myPart.id });
+    });
+  }
+}
+
+/* ============================================================
+ * 16. 猜拳淘汰賽（Rock-Paper-Scissors）
+ * ============================================================ */
+function renderRps(container, roomState, gs, meId, sendAction) {
+  const { rps } = gs;
+  const inActive = rps.activeIds.includes(meId);
+  const myLocked = Boolean(rps.picks[meId]);
+  const iconMap = { rock: '✊ 石頭', paper: '🖐️ 布', scissors: '✌️ 剪刀' };
+
+  const statusChips = rps.activeIds
+    .map((pid) => {
+      const p = getPlayer(roomState, pid);
+      const locked = Boolean(rps.picks[pid]);
+      return `<div class="sw-player-chip" style="border-left:4px solid ${p?.color};">
+        <strong style="color:${p?.color};">${escapeHtml(p?.name)}</strong>
+        <span>${locked ? '✅ 已秘密出拳' : '🤔 思考中…'}</span>
+      </div>`;
+    })
+    .join('');
+
+  const lastRevealHtml = rps.lastReveal
+    ? `<div class="reveal-banner">
+        <strong>上輪結果：${escapeHtml(rps.lastReveal.summary)}</strong>
+        <div class="muted tiny">${Object.entries(rps.lastReveal.picks)
+          .map(([pid, c]) => `${escapeHtml(getPlayer(roomState, pid)?.name || '?')}:${iconMap[c]}`)
+          .join(' ｜ ')}</div>
+      </div>`
+    : '';
+
+  container.innerHTML = `
+    <div class="turn-banner ${inActive && !myLocked && gs.status !== 'finished' ? 'my-turn' : ''}">
+      <span>✂️ 第 ${rps.subRound} 輪｜${escapeHtml(rps.lastLog)}</span>
+    </div>
+    ${lastRevealHtml}
+    ${
+      gs.status !== 'finished' && inActive
+        ? `<div class="rps-choice-row">
+            <button class="rps-btn" data-choice="scissors" ${myLocked ? 'disabled' : ''}>✌️<span>剪刀</span></button>
+            <button class="rps-btn" data-choice="rock" ${myLocked ? 'disabled' : ''}>✊<span>石頭</span></button>
+            <button class="rps-btn" data-choice="paper" ${myLocked ? 'disabled' : ''}>🖐️<span>布</span></button>
+          </div>`
+        : gs.status !== 'finished'
+          ? `<p class="muted" style="text-align:center;font-weight:800;">🎉 你已經安全逃脫免單，安心觀戰中！</p>`
+          : ''
+    }
+    <div class="sw-board" style="margin-top:12px;">${statusChips}</div>
+  `;
+
+  container.querySelectorAll('.rps-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('pick', { playerId: meId, choice: btn.dataset.choice });
+    });
+  });
+}
+
+/* ============================================================
+ * 17. 踩地雷棋盤（Minesweeper 4×4）
+ * ============================================================ */
+function renderMinesweeper(container, roomState, gs, meId, sendAction) {
+  const { minesweeper } = gs;
+  const currentPid = minesweeper.turnOrder[minesweeper.turnIndex];
+  const currentPlayer = getPlayer(roomState, currentPid);
+  const myTurn = gs.status !== 'finished' && canControl(roomState, meId, currentPid);
+
+  const cellsHtml = minesweeper.cells
+    .map((c) => {
+      const cls = ['mine-cell', c.opened ? 'opened' : '', c.isMine ? 'mine' : ''].join(' ');
+      const label = !c.opened ? '❓' : c.isMine ? '💥' : `${c.hintNum}`;
+      const disabled = c.opened || gs.status === 'finished' || !myTurn;
+      return `<button class="${cls}" data-midx="${c.index}" ${disabled ? 'disabled' : ''}>${label}</button>`;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner ${myTurn ? 'my-turn' : ''}">
+      <span>🚩 ${gs.status === 'finished' ? '地雷引爆！' : `輪到 <strong style="color:${currentPlayer?.color}">${escapeHtml(currentPlayer?.name)}</strong> 點選一格掃雷${myTurn ? '（輪到你啦！）' : ''}`}</span>
+      <span class="muted small">${escapeHtml(minesweeper.lastLog)}</span>
+    </div>
+    <div class="mine-grid">${cellsHtml}</div>
+  `;
+
+  container.querySelectorAll('.mine-cell').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('openCell', { cellIndex: Number(btn.dataset.midx) });
+    });
+  });
+}
+
+/* ============================================================
+ * 18. 撲克比大小（High Card）
+ * ============================================================ */
+function renderHighcard(container, roomState, gs, meId, sendAction) {
+  const { highcard } = gs;
+  const isHost = meId === roomState.hostId;
+
+  const cardsHtml = highcard.activeIds
+    .map((pid) => {
+      const p = getPlayer(roomState, pid);
+      const card = highcard.draws[pid];
+      const canDraw = !card && gs.status !== 'finished' && canControl(roomState, meId, pid);
+      return `
+        <div class="dice-card" style="border-top:4px solid ${p?.color};">
+          <strong style="color:${p?.color};">${escapeHtml(p?.name)}</strong>
+          ${
+            card
+              ? `<div class="poker-face ${card.isRed ? 'red' : ''}">
+                  <span>${card.suit}</span><strong>${card.label}</strong>
+                </div>`
+              : `<div class="poker-back">🃏</div>
+                <button class="btn btn-sm btn-primary btn-draw-one" data-pid="${pid}" ${canDraw ? '' : 'disabled'}>♠️ 抽一張牌</button>`
+          }
+        </div>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner">
+      <span>♠️ ${escapeHtml(highcard.log)}</span>
+      ${isHost && gs.status !== 'finished' ? `<button id="btnPokerAll" class="btn btn-sm btn-gold">🃏 全部一起抽</button>` : ''}
+    </div>
+    <div class="dice-grid">${cardsHtml}</div>
+  `;
+
+  container.querySelectorAll('.btn-draw-one').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('drawOne', { playerId: btn.dataset.pid });
+    });
+  });
+
+  const btnAll = container.querySelector('#btnPokerAll');
+  if (btnAll) {
+    btnAll.addEventListener('click', () => {
+      sound.click();
+      sendAction('drawAll', {});
+    });
+  }
+}
+
+/* ============================================================
+ * 19. 少數決心理戰（Minority Game）
+ * ============================================================ */
+function renderMinority(container, roomState, gs, meId, sendAction) {
+  const { minority } = gs;
+  const inActive = minority.activeIds.includes(meId);
+  const myLocked = Boolean(minority.votes[meId]);
+  const theme = minority.theme;
+
+  const lastRevealHtml = minority.lastReveal
+    ? `<div class="reveal-banner"><strong>${escapeHtml(minority.lastReveal.summary)}</strong></div>`
+    : '';
+
+  const chips = minority.activeIds
+    .map((pid) => {
+      const p = getPlayer(roomState, pid);
+      return `<div class="sw-player-chip" style="border-left:4px solid ${p?.color};">
+        <strong style="color:${p?.color};">${escapeHtml(p?.name)}</strong>
+        <span>${minority.votes[pid] ? '✅ 已秘密選邊' : '🤔 猶豫中…'}</span>
+      </div>`;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner ${inActive && !myLocked && gs.status !== 'finished' ? 'my-turn' : ''}">
+      <span>🎯 第 ${minority.subRound} 輪｜${escapeHtml(minority.lastLog)}</span>
+    </div>
+    ${lastRevealHtml}
+    ${
+      gs.status !== 'finished' && inActive
+        ? `<div class="minority-btn-row">
+            <button class="minority-btn side-a" data-side="A" ${myLocked ? 'disabled' : ''}>${escapeHtml(theme.a)}</button>
+            <button class="minority-btn side-b" data-side="B" ${myLocked ? 'disabled' : ''}>${escapeHtml(theme.b)}</button>
+          </div>`
+        : gs.status !== 'finished'
+          ? `<p class="muted" style="text-align:center;font-weight:800;">🎉 你已作為少數派安全逃脫，安心吃瓜！</p>`
+          : ''
+    }
+    <div class="sw-board" style="margin-top:12px;">${chips}</div>
+  `;
+
+  container.querySelectorAll('.minority-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('vote', { playerId: meId, side: btn.dataset.side });
+    });
+  });
+}
+
+/* ============================================================
+ * 20. 毒藥試飲挑戰（Poison Potion）
+ * ============================================================ */
+function renderPotion(container, roomState, gs, meId, sendAction) {
+  const { potion } = gs;
+  const currentPid = potion.turnOrder[potion.turnIndex];
+  const currentPlayer = getPlayer(roomState, currentPid);
+  const myTurn = gs.status !== 'finished' && canControl(roomState, meId, currentPid);
+
+  const bottlesHtml = potion.bottles
+    .map((b) => {
+      const who = b.drunkBy ? getPlayer(roomState, b.drunkBy) : null;
+      const cls = ['potion-card', b.drunk ? 'drunk' : '', b.isPoison ? 'poison' : ''].join(' ');
+      const disabled = b.drunk || gs.status === 'finished' || !myTurn;
+      return `
+        <button class="${cls}" data-bidx="${b.index}" ${disabled ? 'disabled' : ''}>
+          <div class="potion-icon" style="color:${b.color};">${b.isPoison ? '☠️' : b.drunk ? '🫙' : '🧪'}</div>
+          <strong>${escapeHtml(b.drunk ? b.flavor : b.name)}</strong>
+          <small class="muted">${who ? `${escapeHtml(who.name)} 已飲` : '點擊一口乾'}</small>
+        </button>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner ${myTurn ? 'my-turn' : ''}">
+      <span>🧪 ${gs.status === 'finished' ? '毒藥已被喝下！' : `輪到 <strong style="color:${currentPlayer?.color}">${escapeHtml(currentPlayer?.name)}</strong> 選一瓶藥水試飲${myTurn ? '（輪到你啦！）' : ''}`}</span>
+      <span class="muted small">${escapeHtml(potion.lastLog)}</span>
+    </div>
+    <div class="potion-grid">${bottlesHtml}</div>
+  `;
+
+  container.querySelectorAll('.potion-card').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('drink', { bottleIndex: Number(btn.dataset.bidx) });
     });
   });
 }

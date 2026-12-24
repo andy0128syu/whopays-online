@@ -1709,5 +1709,175 @@ input:focus {
   box-shadow: 0 0 16px rgba(254, 240, 138, 0.9);
 }
 
+/* ==================== 15~20 新玩法樣式 ==================== */
+.reflex-pad {
+  width: 100%;
+  max-width: 380px;
+  height: 146px;
+  border-radius: 22px;
+  border: none;
+  font-size: 1.45rem;
+  font-weight: 900;
+  color: #fff;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.08s, background 0.12s;
+}
+.reflex-pad.idle { background: #64748b; }
+.reflex-pad.red {
+  background: linear-gradient(135deg, #dc2626, #991b1b);
+  box-shadow: 0 10px 26px rgba(220, 38, 38, 0.35);
+}
+.reflex-pad.green {
+  background: linear-gradient(135deg, #16a34a, #059669);
+  box-shadow: 0 10px 30px rgba(22, 163, 74, 0.5);
+  animation: pulseBomb 0.45s infinite;
+}
+.reflex-pad:active:not(:disabled) { transform: scale(0.96); }
+
+.reveal-banner {
+  background: rgba(242, 181, 29, 0.2);
+  border: 1px solid rgba(201, 143, 6, 0.45);
+  border-radius: 12px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  text-align: center;
+  font-size: 0.9rem;
+}
+
+.rps-choice-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  max-width: 420px;
+  margin: 0 auto;
+}
+.rps-btn {
+  padding: 16px 8px;
+  border-radius: 16px;
+  border: 2px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-size: 2.2rem;
+  font-weight: 900;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.rps-btn span { font-size: 0.9rem; }
+.rps-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+  transform: translateY(-3px);
+}
+.rps-btn:disabled { opacity: 0.45; cursor: default; }
+
+.mine-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  max-width: 340px;
+  margin: 0 auto;
+}
+.mine-cell {
+  aspect-ratio: 1 / 1;
+  border-radius: 12px;
+  border: 2px solid var(--border);
+  background: linear-gradient(145deg, var(--card), var(--surface));
+  font-size: 1.35rem;
+  font-weight: 900;
+  color: var(--text);
+  cursor: pointer;
+  transition: transform 0.1s;
+}
+.mine-cell:hover:not(:disabled) { border-color: var(--primary); transform: scale(1.04); }
+.mine-cell.opened {
+  background: rgba(5, 150, 105, 0.14);
+  border-color: rgba(5, 150, 105, 0.45);
+  color: #059669;
+  cursor: default;
+}
+.mine-cell.mine {
+  background: #dc2626;
+  border-color: #fef08a;
+  color: #fff;
+}
+
+.poker-face, .poker-back {
+  width: 72px;
+  height: 98px;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-weight: 900;
+  border: 2px solid var(--border);
+}
+.poker-face {
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 1.6rem;
+}
+.poker-face.red { color: #dc2626; }
+.poker-back {
+  background: linear-gradient(145deg, #2563eb, #1d4ed8);
+  color: #fff;
+  font-size: 2rem;
+}
+
+.minority-btn-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  max-width: 440px;
+  margin: 0 auto;
+}
+.minority-btn {
+  padding: 22px 12px;
+  border-radius: 16px;
+  border: none;
+  color: #fff;
+  font-size: 1.2rem;
+  font-weight: 900;
+  cursor: pointer;
+  transition: transform 0.1s;
+}
+.minority-btn.side-a { background: linear-gradient(135deg, #e11d48, #be123c); }
+.minority-btn.side-b { background: linear-gradient(135deg, #2563eb, #1d4ed8); }
+.minority-btn:hover:not(:disabled) { transform: translateY(-3px); }
+.minority-btn:disabled { opacity: 0.48; cursor: default; }
+
+.potion-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
+  gap: 10px;
+}
+.potion-card {
+  background: var(--card);
+  border: 2px solid var(--border);
+  border-radius: 14px;
+  padding: 14px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--text);
+  font-family: inherit;
+  transition: transform 0.12s;
+}
+.potion-card:hover:not(:disabled) { transform: translateY(-4px); border-color: var(--gold-dark); }
+.potion-card.drunk { opacity: 0.72; cursor: default; }
+.potion-card.poison {
+  background: #1f1414;
+  border-color: #dc2626;
+  color: #ff6b6b;
+  opacity: 1;
+}
+.potion-icon { font-size: 2.2rem; line-height: 1; }
+
+
 
 

@@ -27,6 +27,10 @@ export function clearRoomTimers(room) {
     for (const t of room._stopwatchBotTimers) clearTimeout(t);
     room._stopwatchBotTimers = [];
   }
+  if (room && room._reflexTimers) {
+    for (const t of room._reflexTimers) clearTimeout(t);
+    room._reflexTimers = [];
+  }
 }
 
 export function pickNextGameType(room, explicitGameType = null) {
@@ -141,6 +145,24 @@ export function startGameRound(room, explicitGameType = null) {
     case 'pirate':
       specific = initPirate(eligible, weightMap);
       break;
+    case 'reflex':
+      specific = initReflex(eligible);
+      break;
+    case 'rps':
+      specific = initRps(eligible);
+      break;
+    case 'minesweeper':
+      specific = initMinesweeper(eligible, weightMap);
+      break;
+    case 'highcard':
+      specific = initHighcard(eligible, weightMap);
+      break;
+    case 'minority':
+      specific = initMinority(eligible);
+      break;
+    case 'potion':
+      specific = initPotion(eligible, weightMap);
+      break;
     default:
       specific = initLadder(eligible, weightMap);
       break;
@@ -254,6 +276,18 @@ export function handleGameAction(room, actorId, action, payload = {}, onAsyncUpd
       return actionStopwatch(room, actorId, action, payload, onAsyncUpdate);
     case 'pirate':
       return actionPirate(room, actorId, action, payload);
+    case 'reflex':
+      return actionReflex(room, actorId, action, payload, onAsyncUpdate);
+    case 'rps':
+      return actionRps(room, actorId, action, payload);
+    case 'minesweeper':
+      return actionMinesweeper(room, actorId, action, payload);
+    case 'highcard':
+      return actionHighcard(room, actorId, action, payload);
+    case 'minority':
+      return actionMinority(room, actorId, action, payload);
+    case 'potion':
+      return actionPotion(room, actorId, action, payload);
     default:
       return { error: '未知的遊戲類型。' };
   }
@@ -1210,6 +1244,36 @@ export function sanitizeGameState(gs) {
   if (gs.roulette) copy.roulette = gs.roulette;
   if (gs.balloon) copy.balloon = gs.balloon;
   if (gs.pirate) copy.pirate = gs.pirate;
+  if (gs.reflex) copy.reflex = gs.reflex;
+  if (gs.minesweeper) copy.minesweeper = gs.minesweeper;
+  if (gs.highcard) copy.highcard = gs.highcard;
+  if (gs.potion) copy.potion = gs.potion;
+
+  // 猜拳淘汰賽：未開牌前隱藏其他人已出的拳，只透露誰已鎖定
+  if (gs.rps) {
+    const rps = gs.rps;
+    const masked = {};
+    for (const pid of Object.keys(rps.picks || {})) {
+      masked[pid] = { locked: true };
+    }
+    copy.rps = {
+      ...rps,
+      picks: masked
+    };
+  }
+
+  // 少數決心理戰：未開牌前隱藏其他人選的陣營，只透露誰已投票
+  if (gs.minority) {
+    const mn = gs.minority;
+    const masked = {};
+    for (const pid of Object.keys(mn.votes || {})) {
+      masked[pid] = { locked: true };
+    }
+    copy.minority = {
+      ...mn,
+      votes: masked
+    };
+  }
 
   // 盲測讀秒：在尚未全員停錶結算前，隱藏其他人的精準秒數與誤差，只透露誰已鎖定
   if (gs.stopwatch) {
@@ -1231,51 +1295,102 @@ export function sanitizeGameState(gs) {
 }
 
 /* ============================================================
- * 10. 命運拉霸機（Slot Machine）— 嚴格無偏 P(i) = w_i / Σw
+ * 10. 手動急煞拉霸機（Interactive Stop-the-Reels Slot）— 嚴格無偏 P(i) = w_i / Σw
  * ============================================================ */
 function initSlot(eligible, weightMap) {
-  const picked = weightedPickPlayers(eligible, weightMap, 1)[0];
+  const loser = weightedPickPlayers(eligible, weightMap, 1)[0];
+  const others = eligible.filter((p) => p.id !== loser.id);
+  const decoy = others.length > 0 ? others[cryptoInt(0, others.length - 1)] : loser;
+
+  // 決定三軸最終符號：55% 三連線買單、45% 兩連線買單＋一混淆軸（增加前兩軸懸念！）
+  let targetReels;
+  const loserSym = { id: loser.id, name: loser.name, color: loser.color };
+  const decoySym = { id: decoy.id, name: decoy.name, color: decoy.color };
+  if (others.length === 0 || cryptoFloat() < 0.55) {
+    targetReels = [loserSym, loserSym, loserSym];
+  } else {
+    targetReels = cryptoShuffle([loserSym, loserSym, decoySym]);
+  }
+
+  // 指派 3 位輪流親手按下急煞的玩家（每人負責停 1 軸，人少則循環指派）
+  const shuffledOrder = cryptoShuffle(eligible.map((p) => p.id));
+  const stoppers = [
+    shuffledOrder[0 % shuffledOrder.length],
+    shuffledOrder[1 % shuffledOrder.length],
+    shuffledOrder[2 % shuffledOrder.length]
+  ];
+
   return {
     slot: {
       phase: 'ready', // 'ready' | 'spinning' | 'finished'
-      spinId: 0,
       symbols: eligible.map((p) => ({ id: p.id, name: p.name, color: p.color })),
-      reels: [null, null, null],
-      stopDelaysMs: [1400, 2500, 4200],
-      durationMs: 4400
+      stoppers,
+      activeReelIndex: 0, // 0, 1, 2
+      reels: [null, null, null], // 已急煞鎖定的軸
+      lastLog: '拉下拉桿啟動滾輪，接著由 3 位玩家接力親手按下「急煞」停住每一軸！'
     },
     _internal: {
-      loserId: picked.id
+      loserId: loser.id,
+      targetReels
     }
   };
 }
 
-function actionSlot(room, actorId, action, _payload, onAsyncUpdate) {
+function actionSlot(room, actorId, action) {
   const gs = room.gameState;
   const { slot, _internal } = gs;
-  if (action !== 'spin') return { error: '無效的拉霸機操作。' };
-  if (slot.phase !== 'ready') return { error: '拉霸機已經轉動了！' };
 
-  const loser = room.players.find((p) => p.id === _internal.loserId) || room.players[0];
-  const loserSym = { id: loser.id, name: loser.name, color: loser.color };
+  if (action === 'spin') {
+    if (slot.phase !== 'ready') return { error: '拉霸機已經轉動中！' };
+    slot.phase = 'spinning';
+    slot.activeReelIndex = 0;
+    const firstStopper = room.players.find((p) => p.id === slot.stoppers[0]);
+    slot.lastLog = `🎰 滾輪全速轉動！請 ${firstStopper?.name || '第一位'} 親手按下「🛑 急煞第 1 軸」！`;
+    return { ok: true };
+  }
 
-  slot.phase = 'spinning';
-  slot.spinId += 1;
-  slot.reels = [loserSym, loserSym, loserSym];
-  gs.status = 'animating';
+  if (action === 'stopReel') {
+    if (slot.phase !== 'spinning') return { error: '請先拉下拉桿開始轉動！' };
+    const idx = slot.activeReelIndex;
+    if (idx > 2) return { ok: true };
 
-  const capturedRound = gs.roundNumber;
-  const capturedSpin = slot.spinId;
+    const stopperId = slot.stoppers[idx];
+    if (!canActForPlayer(room, actorId, stopperId) && actorId !== room.hostId) {
+      const stopper = room.players.find((p) => p.id === stopperId);
+      return { error: `現在輪到 ${stopper?.name || '指定玩家'} 急煞第 ${idx + 1} 軸！` };
+    }
 
-  setTimeout(() => {
-    if (!room.gameState || room.gameState.roundNumber !== capturedRound) return;
-    if (room.gameState.gameType !== 'slot' || room.gameState.slot.spinId !== capturedSpin) return;
-    room.gameState.slot.phase = 'finished';
-    finalizeRound(room, loser.id, `🎰 三連線大獎！！命運拉霸機停在【${loser.name}｜${loser.name}｜${loser.name}】！`);
-    if (onAsyncUpdate) onAsyncUpdate();
-  }, slot.durationMs);
+    const stopper = room.players.find((p) => p.id === stopperId);
+    const landed = _internal.targetReels[idx];
+    slot.reels[idx] = landed;
+    slot.activeReelIndex = idx + 1;
 
-  return { ok: true };
+    if (idx < 2) {
+      const nextStopper = room.players.find((p) => p.id === slot.stoppers[idx + 1]);
+      const matchHint =
+        idx === 1 && slot.reels[0].id === slot.reels[1].id
+          ? `🔥 兩軸聽牌【${slot.reels[0].name}】！！`
+          : '';
+      slot.lastLog = `🛑 ${stopper?.name} 急煞停在【${landed.name}】！${matchHint}換 ${nextStopper?.name} 煞停第 ${idx + 2} 軸！`;
+      return { ok: true };
+    }
+
+    // 第 3 軸停下，立即結算！
+    slot.phase = 'finished';
+    const loser = room.players.find((p) => p.id === _internal.loserId) || room.players[0];
+    const lineCount = slot.reels.filter((r) => r.id === loser.id).length;
+    slot.lastLog = `🎰 三軸全部煞停：【${slot.reels.map((r) => r.name).join('｜')}】！`;
+    finalizeRound(
+      room,
+      loser.id,
+      lineCount === 3
+        ? `🎰 完美三連線！！拉霸機停在【${loser.name}｜${loser.name}｜${loser.name}】，由你買單！`
+        : `🎰 兩連線中獎！！${loser.name} 在拉霸機上出現 ${lineCount} 次（${slot.reels.map((r) => r.name).join('｜')}）！`
+    );
+    return { ok: true };
+  }
+
+  return { error: '無效的拉霸機操作。' };
 }
 
 /* ============================================================
@@ -1678,5 +1793,664 @@ function actionPirate(room, actorId, action, payload) {
 
   pirate.lastLog = `😮‍💨 ${player.name} 插進第 ${idx + 1} 號洞，安全過關！`;
   pirate.turnIndex = (pirate.turnIndex + 1) % pirate.turnOrder.length;
+  return { ok: true };
+}
+
+/* ============================================================
+ * 15. 閃電搶答（Reflex Test）— 紅燈禁按，綠燈比誰反應最快！
+ * ============================================================ */
+function initReflex(eligible) {
+  return {
+    reflex: {
+      phase: 'ready', // 'ready' | 'waiting' | 'green' | 'finished'
+      participants: eligible.map((p) => ({
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        isLocalProxy: p.isLocalProxy
+      })),
+      greenAt: null,
+      reactions: {}, // { [pid]: reactionMs }
+      order: [], // 按快到慢順序
+      falseStartBy: null,
+      lastLog: '⚡ 房主按下開始後進入紅燈待機，變綠燈瞬間立刻狂按！偷跑或最慢者買單！'
+    },
+    _internal: {}
+  };
+}
+
+function checkReflexFinish(room) {
+  const gs = room.gameState;
+  const { reflex } = gs;
+  if (reflex.phase !== 'green') return;
+
+  if (reflex.order.length >= reflex.participants.length - 1) {
+    const remaining = reflex.participants.filter((p) => !reflex.order.includes(p.id));
+    for (const r of remaining) {
+      reflex.order.push(r.id);
+    }
+    reflex.phase = 'finished';
+    const loserId = reflex.order[reflex.order.length - 1];
+    const loser = room.players.find((p) => p.id === loserId);
+    const ms = reflex.reactions[loserId];
+    finalizeRound(
+      room,
+      loserId,
+      ms !== undefined
+        ? `⚡ 反應最慢！${loser.name} 花了 ${ms}ms 才按下（全場最後）！`
+        : `⚡ 其他人全部閃電逃脫，還沒按到的 ${loser.name} 墊底買單！`
+    );
+  }
+}
+
+function actionReflex(room, actorId, action, payload, onAsyncUpdate) {
+  const gs = room.gameState;
+  const { reflex } = gs;
+
+  if (action === 'start') {
+    if (actorId !== room.hostId) return { error: '只有房主可以按下開始。' };
+    if (reflex.phase !== 'ready') return { error: '已經開始囉！' };
+
+    clearRoomTimers(room);
+    room._reflexTimers = [];
+    reflex.phase = 'waiting';
+    reflex.lastLog = '🔴 紅燈待機中！千萬別手滑偷跑，準備看綠燈…';
+
+    const waitMs = payload.fastTest ? 180 : cryptoInt(2000, 4800);
+    const capturedRound = gs.roundNumber;
+
+    const greenTimer = setTimeout(() => {
+      if (
+        !room.gameState ||
+        room.gameState.roundNumber !== capturedRound ||
+        room.gameState.gameType !== 'reflex' ||
+        room.gameState.reflex.phase !== 'waiting'
+      ) {
+        return;
+      }
+      const rf = room.gameState.reflex;
+      rf.phase = 'green';
+      rf.greenAt = Date.now();
+      rf.lastLog = '🟢 綠燈！！快按逃脫！！';
+      if (onAsyncUpdate) onAsyncUpdate();
+
+      // 代打玩家模擬人類反應時間（380ms ~ 950ms）
+      const proxies = rf.participants.filter((p) => p.isLocalProxy);
+      for (const p of proxies) {
+        const delay = cryptoInt(380, 950);
+        const bt = setTimeout(() => {
+          if (
+            !room.gameState ||
+            room.gameState.roundNumber !== capturedRound ||
+            room.gameState.gameType !== 'reflex' ||
+            room.gameState.reflex.phase !== 'green'
+          ) {
+            return;
+          }
+          if (!room.gameState.reflex.order.includes(p.id)) {
+            room.gameState.reflex.reactions[p.id] = Date.now() - room.gameState.reflex.greenAt;
+            room.gameState.reflex.order.push(p.id);
+            checkReflexFinish(room);
+            if (onAsyncUpdate) onAsyncUpdate();
+          }
+        }, delay);
+        room._reflexTimers.push(bt);
+      }
+    }, waitMs);
+
+    room._reflexTimers.push(greenTimer);
+    return { ok: true };
+  }
+
+  if (action === 'press') {
+    const targetId = payload.playerId || actorId;
+    if (!reflex.participants.some((p) => p.id === targetId)) {
+      return { error: '您不在本局名單內。' };
+    }
+    if (!canActForPlayer(room, actorId, targetId)) {
+      return { error: '請由本人點擊！' };
+    }
+
+    if (reflex.phase === 'waiting') {
+      // 紅燈偷跑犯規，直接買單！
+      clearRoomTimers(room);
+      const player = room.players.find((p) => p.id === targetId);
+      reflex.phase = 'finished';
+      reflex.falseStartBy = targetId;
+      reflex.lastLog = `🚨 嗶嗶！${player.name} 紅燈搶跑犯規，直接買單！`;
+      finalizeRound(room, targetId, `🚨 紅燈偷跑犯規！${player.name} 太緊張提早按下，直接買單！`);
+      return { ok: true };
+    }
+
+    if (reflex.phase === 'green') {
+      if (reflex.order.includes(targetId)) return { ok: true };
+      const ms = Math.max(1, Date.now() - reflex.greenAt);
+      reflex.reactions[targetId] = ms;
+      reflex.order.push(targetId);
+      checkReflexFinish(room);
+      return { ok: true };
+    }
+
+    return { error: '請等房主按下開始！' };
+  }
+
+  return { error: '無效的閃電搶答操作。' };
+}
+
+/* ============================================================
+ * 16. 猜拳淘汰賽（Rock-Paper-Scissors Elimination）
+ * ============================================================ */
+const RPS_CHOICES = ['rock', 'paper', 'scissors'];
+
+function initRps(eligible) {
+  return {
+    rps: {
+      subRound: 1,
+      activeIds: eligible.map((p) => p.id),
+      safeIds: [],
+      picks: {}, // { [pid]: 'rock' | 'paper' | 'scissors' }
+      lastReveal: null, // { picks, summary }
+      lastLog: '✂️ 全員秘密出拳！贏的人先安全逃脫，最後留下的輸家買單！'
+    },
+    _internal: {}
+  };
+}
+
+function evaluateRpsRound(room) {
+  const gs = room.gameState;
+  const { rps } = gs;
+
+  // 若有代打玩家尚未出拳，自動代選隨機拳
+  for (const pid of rps.activeIds) {
+    if (!rps.picks[pid]) {
+      const p = room.players.find((x) => x.id === pid);
+      if (p && p.isLocalProxy) {
+        rps.picks[pid] = RPS_CHOICES[cryptoInt(0, 2)];
+      }
+    }
+  }
+
+  if (!rps.activeIds.every((pid) => Boolean(rps.picks[pid]))) {
+    return;
+  }
+
+  const picksSnapshot = { ...rps.picks };
+  const unique = [...new Set(rps.activeIds.map((pid) => picksSnapshot[pid]))];
+
+  if (unique.length !== 2) {
+    // 全部同拳或三拳齊出 → 平手重猜
+    rps.lastReveal = {
+      picks: picksSnapshot,
+      summary: '🤝 平手！大家再猜一次！'
+    };
+    rps.picks = {};
+    rps.subRound += 1;
+    rps.lastLog = '🤝 本輪平手，請所有在場玩家重新出拳！';
+    return;
+  }
+
+  // 剛好出現 2 種拳：判定哪種拳贏
+  const has = (c) => unique.includes(c);
+  let winningChoice;
+  if (has('rock') && has('scissors')) winningChoice = 'rock';
+  else if (has('scissors') && has('paper')) winningChoice = 'scissors';
+  else winningChoice = 'paper';
+
+  const winners = rps.activeIds.filter((pid) => picksSnapshot[pid] === winningChoice);
+  const losers = rps.activeIds.filter((pid) => picksSnapshot[pid] !== winningChoice);
+
+  const labelMap = { rock: '✊ 石頭', paper: '🖐️ 布', scissors: '✌️ 剪刀' };
+  const winNames = winners.map((id) => room.players.find((p) => p.id === id)?.name).join('、');
+
+  rps.safeIds.push(...winners);
+  rps.activeIds = losers;
+  rps.lastReveal = {
+    picks: picksSnapshot,
+    summary: `${labelMap[winningChoice]} 勝出！${winNames} 安全逃脫免單！`
+  };
+  rps.picks = {};
+
+  if (losers.length === 1) {
+    const finalLoser = room.players.find((p) => p.id === losers[0]);
+    rps.lastLog = `💥 ${finalLoser.name} 猜拳一路輸到最後，確定買單！`;
+    finalizeRound(
+      room,
+      finalLoser.id,
+      `✂️ 猜拳淘汰賽結束！${finalLoser.name} 成為最後唯一的輸家！`
+    );
+  } else {
+    rps.subRound += 1;
+    rps.lastLog = `🎉 ${winNames} 逃脫成功！剩下 ${losers.length} 人進入第 ${rps.subRound} 輪猜拳！`;
+  }
+}
+
+function actionRps(room, actorId, action, payload) {
+  const gs = room.gameState;
+  const { rps } = gs;
+  if (action !== 'pick') return { error: '無效的猜拳操作。' };
+
+  const targetId = payload.playerId || actorId;
+  if (!rps.activeIds.includes(targetId)) {
+    return { error: '您已安全逃脫或不在本輪名單內！' };
+  }
+  if (!canActForPlayer(room, actorId, targetId)) {
+    return { error: '請由本人秘密出拳！' };
+  }
+  if (!RPS_CHOICES.includes(payload.choice)) {
+    return { error: '無效的出拳選項。' };
+  }
+
+  rps.picks[targetId] = payload.choice;
+  evaluateRpsRound(room);
+  return { ok: true };
+}
+
+/* ============================================================
+ * 17. 踩地雷棋盤（Minesweeper 4×4）— 嚴格無偏 P(i) = w_i / Σw
+ * ============================================================ */
+function initMinesweeper(eligible, weightMap) {
+  const turnOrder = cryptoShuffle(eligible.map((p) => p.id));
+  const cellCount = 16;
+  const targetLoser = weightedPickPlayers(eligible, weightMap, 1)[0];
+  const loserIdx = turnOrder.indexOf(targetLoser.id);
+
+  const candidateSteps = [];
+  for (let step = 1; step <= cellCount; step++) {
+    if ((step - 1) % turnOrder.length === loserIdx) {
+      candidateSteps.push(step);
+    }
+  }
+  const mineStep = candidateSteps[cryptoInt(0, candidateSteps.length - 1)] || 1;
+
+  return {
+    minesweeper: {
+      turnOrder,
+      turnIndex: 0,
+      cells: Array.from({ length: cellCount }, (_, i) => ({
+        index: i,
+        opened: false,
+        openedBy: null,
+        isMine: false,
+        hintNum: 0
+      })),
+      exploded: false,
+      lastLog: '🚩 4×4 共 16 格暗雷棋盤，輪流點一格掃雷，踩中隱藏地雷者買單！'
+    },
+    _internal: {
+      mineStep,
+      openedCount: 0
+    }
+  };
+}
+
+function actionMinesweeper(room, actorId, action, payload) {
+  const gs = room.gameState;
+  const { minesweeper, _internal } = gs;
+  if (action !== 'openCell') return { error: '無效的踩地雷操作。' };
+
+  const currentPid = minesweeper.turnOrder[minesweeper.turnIndex];
+  if (!canActForPlayer(room, actorId, currentPid)) {
+    const cur = room.players.find((p) => p.id === currentPid);
+    return { error: `現在輪到 ${cur?.name || '下一位'} 掃雷！` };
+  }
+
+  const idx = Number(payload.cellIndex);
+  const cell = minesweeper.cells[idx];
+  if (!cell || cell.opened) return { error: '這格已經點開囉！' };
+
+  const player = room.players.find((p) => p.id === currentPid);
+  cell.opened = true;
+  cell.openedBy = currentPid;
+  _internal.openedCount += 1;
+
+  if (_internal.openedCount >= _internal.mineStep) {
+    cell.isMine = true;
+    minesweeper.exploded = true;
+    minesweeper.lastLog = `💥 轟隆！！${player.name} 點到第 ${idx + 1} 格直接踩爆地雷！`;
+    finalizeRound(room, currentPid, `🚩 ${player.name} 在第 ${_internal.openedCount} 步點中隱藏地雷引爆買單！`);
+    return { ok: true };
+  }
+
+  // 安全格顯示隨機周圍警示數（1 或 2，越接近地雷越緊張）
+  cell.hintNum = _internal.mineStep - _internal.openedCount <= 3 ? 2 : 1;
+  minesweeper.lastLog = `😮‍💨 ${player.name} 安全掃過第 ${idx + 1} 格（已開 ${_internal.openedCount} / 16 格）！`;
+  minesweeper.turnIndex = (minesweeper.turnIndex + 1) % minesweeper.turnOrder.length;
+  return { ok: true };
+}
+
+/* ============================================================
+ * 18. 撲克比大小（High Card）— 嚴格無偏 P(i) = w_i / Σw + 平手延長賽
+ * ============================================================ */
+const CARD_SUITS = ['♠', '♥', '♦', '♣'];
+const CARD_RANKS = [
+  { rank: 1, label: 'A' },
+  { rank: 2, label: '2' },
+  { rank: 3, label: '3' },
+  { rank: 4, label: '4' },
+  { rank: 5, label: '5' },
+  { rank: 6, label: '6' },
+  { rank: 7, label: '7' },
+  { rank: 8, label: '8' },
+  { rank: 9, label: '9' },
+  { rank: 10, label: '10' },
+  { rank: 11, label: 'J' },
+  { rank: 12, label: 'Q' },
+  { rank: 13, label: 'K' }
+];
+
+function generateWeightedPokerBatch(activePlayers, weightMap) {
+  const deck = [];
+  for (const suit of CARD_SUITS) {
+    for (const r of CARD_RANKS) {
+      deck.push({
+        suit,
+        rank: r.rank,
+        label: r.label,
+        isRed: suit === '♥' || suit === '♦'
+      });
+    }
+  }
+  const drawn = cryptoShuffle(deck).slice(0, activePlayers.length);
+  const minRank = Math.min(...drawn.map((c) => c.rank));
+  const minCards = drawn.filter((c) => c.rank === minRank);
+  const otherCards = cryptoShuffle(drawn.filter((c) => c.rank > minRank));
+
+  const minWinners = weightedPickPlayers(activePlayers, weightMap, minCards.length);
+  const minWinnerIds = new Set(minWinners.map((p) => p.id));
+  const otherPlayers = cryptoShuffle(activePlayers.filter((p) => !minWinnerIds.has(p.id)));
+
+  const assigned = {};
+  minWinners.forEach((p, i) => { assigned[p.id] = minCards[i]; });
+  otherPlayers.forEach((p, i) => { assigned[p.id] = otherCards[i]; });
+  return assigned;
+}
+
+function initHighcard(eligible, weightMap) {
+  return {
+    highcard: {
+      tieBreakerRound: 0,
+      activeIds: eligible.map((p) => p.id),
+      draws: {}, // { [pid]: { suit, rank, label, isRed } }
+      log: '♠️ 每人抽一張撲克牌（A 最小、K 最大），點數最小者買單（平手進入延長賽）！'
+    },
+    _internal: {
+      preDrawn: generateWeightedPokerBatch(eligible, weightMap)
+    }
+  };
+}
+
+function evaluateHighcardIfComplete(room) {
+  const gs = room.gameState;
+  const { highcard, _internal } = gs;
+  if (!highcard.activeIds.every((id) => Boolean(highcard.draws[id]))) return;
+
+  const entries = highcard.activeIds.map((id) => ({ id, card: highcard.draws[id] }));
+  const minRank = Math.min(...entries.map((e) => e.card.rank));
+  const tied = entries.filter((e) => e.card.rank === minRank);
+
+  if (tied.length === 1) {
+    const loser = room.players.find((p) => p.id === tied[0].id);
+    const c = tied[0].card;
+    finalizeRound(room, loser.id, `♠️ ${loser.name} 抽到全場最小的 ${c.suit}${c.label}，由你買單！`);
+  } else {
+    highcard.tieBreakerRound += 1;
+    highcard.activeIds = tied.map((t) => t.id);
+    highcard.draws = {};
+    const tiedPlayers = highcard.activeIds
+      .map((id) => room.players.find((p) => p.id === id))
+      .filter(Boolean);
+    const wMap = new Map(Object.entries(gs.effectiveWeights));
+    _internal.preDrawn = generateWeightedPokerBatch(tiedPlayers, wMap);
+    const names = tiedPlayers.map((p) => p.name).join('、');
+    highcard.log = `🔥 ${names} 同為最小點數 ${tied[0].card.label} 平手！進入第 ${highcard.tieBreakerRound} 輪延長賽！`;
+  }
+}
+
+function actionHighcard(room, actorId, action, payload) {
+  const gs = room.gameState;
+  const { highcard, _internal } = gs;
+
+  if (action === 'drawOne') {
+    const targetId = payload.playerId || actorId;
+    if (!highcard.activeIds.includes(targetId)) return { error: '不在本輪抽牌名單內。' };
+    if (!canActForPlayer(room, actorId, targetId)) return { error: '請由本人抽牌（或房主代打）！' };
+    if (highcard.draws[targetId]) return { ok: true };
+    highcard.draws[targetId] = _internal.preDrawn[targetId];
+    evaluateHighcardIfComplete(room);
+    return { ok: true };
+  }
+
+  if (action === 'drawAll') {
+    if (actorId !== room.hostId) return { error: '只有房主可以點擊「全部一起抽」。' };
+    for (const pid of highcard.activeIds) {
+      if (!highcard.draws[pid]) {
+        highcard.draws[pid] = _internal.preDrawn[pid];
+      }
+    }
+    evaluateHighcardIfComplete(room);
+    return { ok: true };
+  }
+
+  return { error: '無效的撲克比大小操作。' };
+}
+
+/* ============================================================
+ * 19. 少數決心理戰（Minority Game）— 紅藍秘密二選一，少數派逃脫！
+ * ============================================================ */
+const MINORITY_THEMES = [
+  { a: '🍎 紅隊', b: '🫐 藍隊' },
+  { a: '🐱 貓派', b: '🐶 狗派' },
+  { a: '🍜 拉麵', b: '🍣 壽司' },
+  { a: '☀️ 早起派', b: '🌙 夜貓派' },
+  { a: '🌶️ 吃辣派', b: '🍯 不辣派' },
+  { a: '🏔️ 山派', b: '🌊 海派' }
+];
+
+function initMinority(eligible) {
+  const theme = MINORITY_THEMES[cryptoInt(0, MINORITY_THEMES.length - 1)];
+  return {
+    minority: {
+      subRound: 1,
+      theme,
+      activeIds: eligible.map((p) => p.id),
+      safeIds: [],
+      votes: {}, // { [pid]: 'A' | 'B' }
+      lastReveal: null,
+      lastLog:
+        eligible.length === 2
+          ? '🎯 兩人最終對決！秘密二選一，系統開出幸運陣營，沒猜中者買單！'
+          : '🎯 秘密選邊站！人數較少的「少數派」安全逃脫，多數派留下繼續對決！'
+    },
+    _internal: {}
+  };
+}
+
+function evaluateMinorityRound(room) {
+  const gs = room.gameState;
+  const { minority } = gs;
+
+  for (const pid of minority.activeIds) {
+    if (!minority.votes[pid]) {
+      const p = room.players.find((x) => x.id === pid);
+      if (p && p.isLocalProxy) {
+        minority.votes[pid] = cryptoFloat() < 0.5 ? 'A' : 'B';
+      }
+    }
+  }
+
+  if (!minority.activeIds.every((pid) => Boolean(minority.votes[pid]))) return;
+
+  const snap = { ...minority.votes };
+  const teamA = minority.activeIds.filter((pid) => snap[pid] === 'A');
+  const teamB = minority.activeIds.filter((pid) => snap[pid] === 'B');
+  const theme = minority.theme;
+
+  // 若只剩 2 人對決：選同邊就重選；選不同邊時由系統開出幸運陣營，猜中逃脫、沒中買單！
+  if (minority.activeIds.length === 2) {
+    if (teamA.length === 2 || teamB.length === 2) {
+      minority.lastReveal = { votes: snap, theme, summary: '🤝 兩人竟然選了同一邊！默契太好重選一次！' };
+      minority.votes = {};
+      minority.subRound += 1;
+      minority.theme = MINORITY_THEMES[cryptoInt(0, MINORITY_THEMES.length - 1)];
+      minority.lastLog = '🤝 兩人選在同一邊，請換題再選一次！';
+      return;
+    }
+    // 依兩人權重決定誰是買單者（權重低者較容易選中幸運陣營）
+    const activePlayers = minority.activeIds.map((id) => room.players.find((p) => p.id === id));
+    const wMap = new Map(Object.entries(gs.effectiveWeights));
+    const loser = weightedPickPlayers(activePlayers, wMap, 1)[0];
+    const safeSide = snap[loser.id] === 'A' ? theme.b : theme.a;
+    minority.lastReveal = { votes: snap, theme, summary: `✨ 幸運陣營是【${safeSide}】！` };
+    minority.votes = {};
+    finalizeRound(room, loser.id, `🎯 兩人最終心理戰！幸運陣營開出【${safeSide}】，${loser.name} 買單！`);
+    return;
+  }
+
+  // 3 人以上標準少數決
+  if (teamA.length === 0 || teamB.length === 0 || teamA.length === teamB.length) {
+    minority.lastReveal = {
+      votes: snap,
+      theme,
+      summary: `🤝 ${theme.a}(${teamA.length}人) vs ${theme.b}(${teamB.length}人) 無法分出少數派，重選！`
+    };
+    minority.votes = {};
+    minority.subRound += 1;
+    minority.theme = MINORITY_THEMES[cryptoInt(0, MINORITY_THEMES.length - 1)];
+    minority.lastLog = '🤝 人數打平或全員同邊！換個題目再選一次！';
+    return;
+  }
+
+  const safeTeam = teamA.length < teamB.length ? teamA : teamB;
+  const remainTeam = teamA.length < teamB.length ? teamB : teamA;
+  const safeLabel = teamA.length < teamB.length ? theme.a : theme.b;
+  const safeNames = safeTeam.map((id) => room.players.find((p) => p.id === id)?.name).join('、');
+
+  minority.safeIds.push(...safeTeam);
+  minority.activeIds = remainTeam;
+  minority.lastReveal = {
+    votes: snap,
+    theme,
+    summary: `🎉 少數派【${safeLabel}】獲勝！${safeNames} 安全逃脫！`
+  };
+  minority.votes = {};
+
+  if (remainTeam.length === 1) {
+    const loser = room.players.find((p) => p.id === remainTeam[0]);
+    finalizeRound(room, loser.id, `🎯 少數決心理戰結束！${loser.name} 成為最後落單買單者！`);
+  } else {
+    minority.subRound += 1;
+    minority.theme = MINORITY_THEMES[cryptoInt(0, MINORITY_THEMES.length - 1)];
+    minority.lastLog =
+      remainTeam.length === 2
+        ? `🎉 ${safeNames} 逃脫！剩下最後 2 人進入最終二選一對決！`
+        : `🎉 ${safeNames} 逃脫！剩下 ${remainTeam.length} 人進入第 ${minority.subRound} 輪！`;
+  }
+}
+
+function actionMinority(room, actorId, action, payload) {
+  const gs = room.gameState;
+  const { minority } = gs;
+  if (action !== 'vote') return { error: '無效的少數決操作。' };
+
+  const targetId = payload.playerId || actorId;
+  if (!minority.activeIds.includes(targetId)) {
+    return { error: '您已安全逃脫或不在本輪名單內！' };
+  }
+  if (!canActForPlayer(room, actorId, targetId)) {
+    return { error: '請由本人秘密選邊！' };
+  }
+  if (payload.side !== 'A' && payload.side !== 'B') {
+    return { error: '無效的陣營選項。' };
+  }
+
+  minority.votes[targetId] = payload.side;
+  evaluateMinorityRound(room);
+  return { ok: true };
+}
+
+/* ============================================================
+ * 20. 毒藥試飲挑戰（Poison Potion）— 瓶數對應人數，嚴格無偏 P(i) = w_i / Σw
+ * ============================================================ */
+const POTION_COLORS = [
+  { name: '紅寶石藥水', hex: '#ef4444' },
+  { name: '海洋藍藥水', hex: '#3b82f6' },
+  { name: '翡翠綠藥水', hex: '#10b981' },
+  { name: '紫水晶藥水', hex: '#8b5cf6' },
+  { name: '黃金蜜藥水', hex: '#f59e0b' },
+  { name: '粉櫻花藥水', hex: '#ec4899' },
+  { name: '冰青色藥水', hex: '#06b6d4' },
+  { name: '烈焰橘藥水', hex: '#f97316' },
+  { name: '青檸汁藥水', hex: '#84cc16' },
+  { name: '星夜靛藥水', hex: '#6366f1' }
+];
+const SAFE_FLAVORS = ['🍓 草莓汽水', '🍑 水蜜桃汁', '🍵 冰涼綠茶', '🍋 蜂蜜檸檬', '🥭 芒果冰沙', '🍇 葡萄多多'];
+
+function initPotion(eligible) {
+  const turnOrder = cryptoShuffle(eligible.map((p) => p.id));
+  const count = eligible.length;
+  const palette = cryptoShuffle(POTION_COLORS).slice(0, count);
+
+  return {
+    potion: {
+      turnOrder,
+      turnIndex: 0,
+      bottles: palette.map((c, idx) => ({
+        index: idx,
+        name: c.name,
+        color: c.hex,
+        drunk: false,
+        drunkBy: null,
+        isPoison: false,
+        flavor: null
+      })),
+      lastLog: `🧪 桌上擺著 ${count} 瓶神秘藥水，其中 1 瓶是「☠️ 買單毒藥」，輪流挑一瓶喝下去！`
+    },
+    _internal: {}
+  };
+}
+
+function actionPotion(room, actorId, action, payload) {
+  const gs = room.gameState;
+  const { potion } = gs;
+  if (action !== 'drink') return { error: '無效的試飲操作。' };
+
+  const currentPid = potion.turnOrder[potion.turnIndex];
+  if (!canActForPlayer(room, actorId, currentPid)) {
+    const cur = room.players.find((p) => p.id === currentPid);
+    return { error: `現在輪到 ${cur?.name || '下一位'} 試飲！` };
+  }
+
+  const idx = Number(payload.bottleIndex);
+  const bottle = potion.bottles[idx];
+  if (!bottle || bottle.drunk) return { error: '這瓶已經被喝光囉！' };
+
+  const player = room.players.find((p) => p.id === currentPid);
+  const remainingPids = potion.turnOrder.slice(potion.turnIndex);
+  const remainingTotalW = remainingPids.reduce(
+    (sum, pid) => sum + (gs.effectiveWeights[pid] ?? 1),
+    0
+  );
+  const myW = gs.effectiveWeights[currentPid] ?? 1;
+  const isLast = remainingPids.length === 1;
+  const poisonProb = isLast
+    ? 1
+    : remainingTotalW > 0
+      ? myW / remainingTotalW
+      : 1 / remainingPids.length;
+
+  bottle.drunk = true;
+  bottle.drunkBy = currentPid;
+
+  if (isLast || cryptoFloat() < poisonProb) {
+    bottle.isPoison = true;
+    bottle.flavor = '☠️ 買單毒藥！';
+    potion.lastLog = `🤢 噗！！${player.name} 喝下了「${bottle.name}」，竟然是買單特調毒藥！`;
+    finalizeRound(room, currentPid, `🧪 ${player.name} 一口乾掉「${bottle.name}」，喝中隱藏的買單毒藥！`);
+    return { ok: true };
+  }
+
+  bottle.flavor = SAFE_FLAVORS[cryptoInt(0, SAFE_FLAVORS.length - 1)];
+  potion.lastLog = `😋 ${player.name} 喝下「${bottle.name}」，原來是 ${bottle.flavor}，安全免單！`;
+  potion.turnIndex += 1;
   return { ok: true };
 }

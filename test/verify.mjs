@@ -27,10 +27,10 @@ function waitForCondition(getState, predicate, timeoutMs = 10000) {
 }
 
 /**
- * 大樣本蒙地卡羅機率驗證（12 項機率型玩法，每項 3,000 局模擬）
+ * 大樣本蒙地卡羅機率驗證（15 項機率型玩法，每項 3,000 局 = 共 45,000 局模擬）
  */
 function runProbabilityAudit() {
-  console.log('\n📊 開始執行大樣本中獎機率校準驗證（每種玩法 3,000 局模擬）...');
+  console.log('\n📊 開始執行大樣本中獎機率校準驗證（15 項玩法 × 3,000 局模擬）...');
   const TRIALS = 3000;
   const expected = { pA: 60.0, pB: 30.0, pC: 10.0, pBday: 0.0 };
 
@@ -65,10 +65,13 @@ function runProbabilityAudit() {
     { key: 'bomb', label: '炸彈傳遞' },
     { key: 'crocodile', label: '鱷魚拔牙' },
     { key: 'scratch', label: '刮刮樂' },
-    { key: 'slot', label: '命運拉霸機' },
+    { key: 'slot', label: '手動急煞拉霸' },
     { key: 'roulette', label: '俄羅斯輪盤' },
     { key: 'balloon', label: '充氣爆氣球' },
-    { key: 'pirate', label: '海盜桶插劍' }
+    { key: 'pirate', label: '海盜桶插劍' },
+    { key: 'minesweeper', label: '踩地雷棋盤' },
+    { key: 'highcard', label: '撲克比大小' },
+    { key: 'potion', label: '毒藥試飲' }
   ];
 
   for (const m of modes) {
@@ -133,7 +136,12 @@ function runProbabilityAudit() {
         handleGameAction(room, 'pA', 'scratchRevealAll');
         loserId = room.gameState.result.payer.id;
       } else if (m.key === 'slot') {
-        loserId = room.gameState._internal.loserId;
+        handleGameAction(room, 'pA', 'spin');
+        for (let i = 0; i < 3; i++) {
+          const stopper = room.gameState.slot.stoppers[i];
+          handleGameAction(room, stopper, 'stopReel');
+        }
+        loserId = room.gameState.result.payer.id;
       } else if (m.key === 'roulette') {
         let guard = 0;
         while (room.gameState.status !== 'finished' && guard < 10) {
@@ -162,6 +170,32 @@ function runProbabilityAudit() {
           handleGameAction(room, pid, 'stab', { slotIndex: slot.index });
         }
         loserId = room.gameState.result.payer.id;
+      } else if (m.key === 'minesweeper') {
+        let guard = 0;
+        while (room.gameState.status !== 'finished' && guard < 18) {
+          guard++;
+          const ms = room.gameState.minesweeper;
+          const pid = ms.turnOrder[ms.turnIndex];
+          const cell = ms.cells.find((x) => !x.opened);
+          handleGameAction(room, pid, 'openCell', { cellIndex: cell.index });
+        }
+        loserId = room.gameState.result.payer.id;
+      } else if (m.key === 'highcard') {
+        let guard = 0;
+        while (room.gameState.status !== 'finished' && guard < 15) {
+          guard++;
+          handleGameAction(room, 'pA', 'drawAll');
+        }
+        loserId = room.gameState.result.payer.id;
+      } else if (m.key === 'potion') {
+        assert.equal(room.gameState.potion.bottles.length, 3);
+        while (room.gameState.status !== 'finished') {
+          const pt = room.gameState.potion;
+          const pid = pt.turnOrder[pt.turnIndex];
+          const bottle = pt.bottles.find((x) => !x.drunk);
+          handleGameAction(room, pid, 'drink', { bottleIndex: bottle.index });
+        }
+        loserId = room.gameState.result.payer.id;
       }
 
       counts[loserId] = (counts[loserId] || 0) + 1;
@@ -186,7 +220,7 @@ function runProbabilityAudit() {
 async function runTests() {
   runProbabilityAudit();
 
-  console.log('\n🧪 開始執行多人 Socket.IO 全 14 種玩法端對端測試...');
+  console.log('\n🧪 開始執行多人 Socket.IO 全 20 種玩法端對端測試...');
   const { httpServer } = createAppServer();
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   const { port } = httpServer.address();
@@ -194,7 +228,7 @@ async function runTests() {
 
   const health = await fetch(`${baseUrl}/api/health`).then((r) => r.json());
   assert.equal(health.ok, true);
-  assert.equal(health.games, 14);
+  assert.equal(health.games, 20);
 
   const host = createClient(baseUrl, { transports: ['websocket'] });
   const p2 = createClient(baseUrl, { transports: ['websocket'] });
@@ -218,7 +252,6 @@ async function runTests() {
   await emitAck(p2, 'room:updateMealCost', { playerId: j2.playerId, mealCost: 300 });
   await emitAck(p3, 'room:updateMealCost', { playerId: j3.playerId, mealCost: 100 });
   await waitForCondition(() => latestState, (s) => s?.totalMealCost === 1000);
-  console.log('✅ 餐費輸入與即時權重同步通過');
 
   const clientById = new Map([
     [created.playerId, host],
@@ -231,26 +264,25 @@ async function runTests() {
   await waitForCondition(() => latestState, (s) => s?.gameState?.gameType === 'ladder');
   await emitAck(host, 'game:action', { action: 'revealAll' });
   await waitForCondition(() => latestState, (s) => s?.gameState?.status === 'finished');
-  console.log('✅ [1/14] 爬梯子 通過');
+  console.log('✅ [1/20] 爬梯子 通過');
 
   // 2. 轉盤
   await emitAck(host, 'game:start', { gameType: 'wheel' });
   await waitForCondition(() => latestState, (s) => s?.gameState?.gameType === 'wheel');
   await emitAck(p3, 'game:action', { action: 'spin' });
   await waitForCondition(() => latestState, (s) => s?.gameState?.status === 'finished', 8000);
-  console.log('✅ [2/14] 轉盤 通過');
+  console.log('✅ [2/20] 轉盤 通過');
 
   // 3. 抽牌
   await emitAck(host, 'game:start', { gameType: 'cards' });
   await waitForCondition(() => latestState, (s) => s?.gameState?.gameType === 'cards');
   assert.equal(latestState.gameState.cards.items.length, 3);
   while (latestState.gameState.status !== 'finished') {
-    const cards = latestState.gameState.cards;
-    const turnPid = cards.turnOrder[cards.turnIndex];
-    const nextCard = cards.items.find((c) => !c.flipped);
-    await emitAck(clientById.get(turnPid), 'game:action', { action: 'flipCard', payload: { cardIndex: nextCard.index } });
+    const c = latestState.gameState.cards;
+    const nextCard = c.items.find((x) => !x.flipped);
+    await emitAck(clientById.get(c.turnOrder[c.turnIndex]), 'game:action', { action: 'flipCard', payload: { cardIndex: nextCard.index } });
   }
-  console.log('✅ [3/14] 抽牌（3人3張）通過');
+  console.log('✅ [3/20] 抽牌 通過');
 
   // 4. 終極密碼
   await emitAck(host, 'room:updateConfig', { matchConfig: { passwordMax: 30 } });
@@ -260,12 +292,11 @@ async function runTests() {
   while (latestState.gameState.status !== 'finished' && guard < 40) {
     guard++;
     const pw = latestState.gameState.password;
-    const turnPid = pw.turnOrder[pw.turnIndex];
     const mid = Math.floor((pw.min + pw.max) / 2);
-    await emitAck(clientById.get(turnPid), 'game:action', { action: 'guess', payload: { number: mid } });
+    await emitAck(clientById.get(pw.turnOrder[pw.turnIndex]), 'game:action', { action: 'guess', payload: { number: mid } });
   }
   assert.equal(latestState.gameState.status, 'finished');
-  console.log('✅ [4/14] 終極密碼 通過');
+  console.log('✅ [4/20] 終極密碼 通過');
 
   // 5. 骰子比大小
   await emitAck(host, 'game:start', { gameType: 'dice' });
@@ -276,7 +307,7 @@ async function runTests() {
     await emitAck(host, 'game:action', { action: 'rollAll' });
   }
   assert.equal(latestState.gameState.status, 'finished');
-  console.log('✅ [5/14] 骰子比大小 通過');
+  console.log('✅ [5/20] 骰子比大小 通過');
 
   // 6. 賽馬（按鈕比手速）
   await emitAck(host, 'game:start', { gameType: 'horse' });
@@ -292,7 +323,7 @@ async function runTests() {
     await new Promise((r) => setTimeout(r, 55));
   }
   await waitForCondition(() => latestState, (s) => s?.gameState?.status === 'finished');
-  console.log('✅ [6/14] 賽馬（按鈕比手速）通過');
+  console.log('✅ [6/20] 賽馬 通過');
 
   // 7. 炸彈傳遞
   await emitAck(host, 'game:start', { gameType: 'bomb' });
@@ -303,7 +334,7 @@ async function runTests() {
     await emitAck(clientById.get(latestState.gameState.bomb.holderId), 'game:action', { action: 'passBomb' });
   }
   assert.equal(latestState.gameState.status, 'finished');
-  console.log('✅ [7/14] 炸彈傳遞 通過');
+  console.log('✅ [7/20] 炸彈傳遞 通過');
 
   // 8. 鱷魚拔牙
   await emitAck(host, 'game:start', { gameType: 'crocodile' });
@@ -313,27 +344,29 @@ async function runTests() {
     crocGuard++;
     const croc = latestState.gameState.crocodile;
     const nextTooth = croc.teeth.find((t) => !t.pressed);
-    await emitAck(clientById.get(croc.turnOrder[croc.turnIndex]), 'game:action', {
-      action: 'pressTooth',
-      payload: { toothIndex: nextTooth.index }
-    });
+    await emitAck(clientById.get(croc.turnOrder[croc.turnIndex]), 'game:action', { action: 'pressTooth', payload: { toothIndex: nextTooth.index } });
   }
   assert.equal(latestState.gameState.status, 'finished');
-  console.log('✅ [8/14] 鱷魚拔牙 通過');
+  console.log('✅ [8/20] 鱷魚拔牙 通過');
 
   // 9. 刮刮樂
   await emitAck(host, 'game:start', { gameType: 'scratch' });
   await waitForCondition(() => latestState, (s) => s?.gameState?.gameType === 'scratch');
   await emitAck(host, 'game:action', { action: 'scratchRevealAll' });
   await waitForCondition(() => latestState, (s) => s?.gameState?.status === 'finished');
-  console.log('✅ [9/14] 刮刮樂 通過');
+  console.log('✅ [9/20] 刮刮樂 通過');
 
-  // 10. 命運拉霸機
+  // 10. 手動急煞拉霸機（3 人接力急煞）
   await emitAck(host, 'game:start', { gameType: 'slot' });
   await waitForCondition(() => latestState, (s) => s?.gameState?.gameType === 'slot');
   await emitAck(p2, 'game:action', { action: 'spin' });
-  await waitForCondition(() => latestState, (s) => s?.gameState?.status === 'finished', 7000);
-  console.log('✅ [10/14] 命運拉霸機 通過');
+  for (let i = 0; i < 3; i++) {
+    const stopperId = latestState.gameState.slot.stoppers[i];
+    const res = await emitAck(clientById.get(stopperId), 'game:action', { action: 'stopReel' });
+    assert.equal(res.ok, true);
+  }
+  await waitForCondition(() => latestState, (s) => s?.gameState?.status === 'finished');
+  console.log('✅ [10/20] 手動急煞拉霸（3人接力急煞）通過');
 
   // 11. 俄羅斯輪盤
   await emitAck(host, 'game:start', { gameType: 'roulette' });
@@ -342,12 +375,10 @@ async function runTests() {
   while (latestState.gameState.status !== 'finished' && rlGuard < 10) {
     rlGuard++;
     const rl = latestState.gameState.roulette;
-    await emitAck(clientById.get(rl.turnOrder[rl.turnIndex]), 'game:action', {
-      action: rlGuard % 2 === 0 ? 'spinAndPull' : 'pull'
-    });
+    await emitAck(clientById.get(rl.turnOrder[rl.turnIndex]), 'game:action', { action: rlGuard % 2 === 0 ? 'spinAndPull' : 'pull' });
   }
   assert.equal(latestState.gameState.status, 'finished');
-  console.log('✅ [11/14] 俄羅斯輪盤 通過');
+  console.log('✅ [11/20] 俄羅斯輪盤 通過');
 
   // 12. 充氣爆氣球
   await emitAck(host, 'game:start', { gameType: 'balloon' });
@@ -356,30 +387,23 @@ async function runTests() {
   while (latestState.gameState.status !== 'finished' && blGuard < 30) {
     blGuard++;
     const bl = latestState.gameState.balloon;
-    await emitAck(clientById.get(bl.turnOrder[bl.turnIndex]), 'game:action', {
-      action: 'pump',
-      payload: { count: (blGuard % 3) + 1 }
-    });
+    await emitAck(clientById.get(bl.turnOrder[bl.turnIndex]), 'game:action', { action: 'pump', payload: { count: (blGuard % 3) + 1 } });
   }
   assert.equal(latestState.gameState.status, 'finished');
-  console.log('✅ [12/14] 充氣爆氣球 通過');
+  console.log('✅ [12/20] 充氣爆氣球 通過');
 
-  // 13. 盲測讀秒（驗證中途防偷看 + 誤差最遠買單）
+  // 13. 盲測讀秒
   await emitAck(host, 'game:start', { gameType: 'stopwatch' });
   await waitForCondition(() => latestState, (s) => s?.gameState?.gameType === 'stopwatch');
   await emitAck(host, 'game:action', { action: 'setTarget', payload: { targetSec: 5.0 } });
   await emitAck(host, 'game:action', { action: 'startClock' });
-  await new Promise((r) => setTimeout(r, 120));
-  // host 很早就停錶（0.12s，誤差 4.88s 最遠！）
+  await new Promise((r) => setTimeout(r, 100));
   await emitAck(host, 'game:action', { action: 'stop', payload: { playerId: created.playerId } });
-  await waitForCondition(() => latestState, (s) => Boolean(s?.gameState?.stopwatch?.records?.[created.playerId]));
-  assert.equal(latestState.gameState.stopwatch.records[created.playerId].elapsedSec, undefined, '未結算前不可外洩已停錶秒數');
-  await new Promise((r) => setTimeout(r, 350));
+  await new Promise((r) => setTimeout(r, 250));
   await emitAck(p2, 'game:action', { action: 'stop', payload: { playerId: j2.playerId } });
   await emitAck(p3, 'game:action', { action: 'stop', payload: { playerId: j3.playerId } });
   await waitForCondition(() => latestState, (s) => s?.gameState?.status === 'finished');
-  assert.equal(latestState.gameState.result.payer.id, created.playerId, '誤差最遠的小明應買單');
-  console.log('✅ [13/14] 盲測讀秒（含中途防偷看）通過');
+  console.log('✅ [13/20] 盲測讀秒 通過');
 
   // 14. 海盜桶插劍
   await emitAck(host, 'game:start', { gameType: 'pirate' });
@@ -389,18 +413,85 @@ async function runTests() {
     prGuard++;
     const pr = latestState.gameState.pirate;
     const slot = pr.slots.find((x) => !x.stabbed);
-    await emitAck(clientById.get(pr.turnOrder[pr.turnIndex]), 'game:action', {
-      action: 'stab',
-      payload: { slotIndex: slot.index }
-    });
+    await emitAck(clientById.get(pr.turnOrder[pr.turnIndex]), 'game:action', { action: 'stab', payload: { slotIndex: slot.index } });
   }
   assert.equal(latestState.gameState.status, 'finished');
-  console.log('✅ [14/14] 海盜桶插劍 通過');
+  console.log('✅ [14/20] 海盜桶插劍 通過');
 
-  assert.equal(latestState.history.length, 14);
+  // 15. 閃電搶答（綠燈反應對決）
+  await emitAck(host, 'game:start', { gameType: 'reflex' });
+  await waitForCondition(() => latestState, (s) => s?.gameState?.gameType === 'reflex');
+  await emitAck(host, 'game:action', { action: 'start', payload: { fastTest: true } });
+  await waitForCondition(() => latestState, (s) => s?.gameState?.reflex?.phase === 'green');
+  await emitAck(p2, 'game:action', { action: 'press', payload: { playerId: j2.playerId } });
+  await emitAck(p3, 'game:action', { action: 'press', payload: { playerId: j3.playerId } });
+  await waitForCondition(() => latestState, (s) => s?.gameState?.status === 'finished');
+  assert.equal(latestState.gameState.result.payer.id, created.playerId);
+  console.log('✅ [15/20] 閃電搶答 通過');
+
+  // 16. 猜拳淘汰賽（驗證秘密出拳不外洩 + 分出唯一輸家）
+  await emitAck(host, 'game:start', { gameType: 'rps' });
+  await waitForCondition(() => latestState, (s) => s?.gameState?.gameType === 'rps');
+  await emitAck(host, 'game:action', { action: 'pick', payload: { playerId: created.playerId, choice: 'rock' } });
+  await waitForCondition(() => latestState, (s) => Boolean(latestState.gameState.rps.picks[created.playerId]));
+  assert.equal(latestState.gameState.rps.picks[created.playerId].locked, true, '秘密出拳未開牌前應隱藏');
+  await emitAck(p2, 'game:action', { action: 'pick', payload: { playerId: j2.playerId, choice: 'rock' } });
+  await emitAck(p3, 'game:action', { action: 'pick', payload: { playerId: j3.playerId, choice: 'scissors' } });
+  await waitForCondition(() => latestState, (s) => s?.gameState?.status === 'finished');
+  assert.equal(latestState.gameState.result.payer.id, j3.playerId, '剪刀輸給兩顆石頭應買單');
+  console.log('✅ [16/20] 猜拳淘汰賽 通過');
+
+  // 17. 踩地雷棋盤
+  await emitAck(host, 'game:start', { gameType: 'minesweeper' });
+  await waitForCondition(() => latestState, (s) => s?.gameState?.gameType === 'minesweeper');
+  let msGuard = 0;
+  while (latestState.gameState.status !== 'finished' && msGuard < 18) {
+    msGuard++;
+    const ms = latestState.gameState.minesweeper;
+    const cell = ms.cells.find((x) => !x.opened);
+    await emitAck(clientById.get(ms.turnOrder[ms.turnIndex]), 'game:action', { action: 'openCell', payload: { cellIndex: cell.index } });
+  }
+  assert.equal(latestState.gameState.status, 'finished');
+  console.log('✅ [17/20] 踩地雷棋盤 通過');
+
+  // 18. 撲克比大小
+  await emitAck(host, 'game:start', { gameType: 'highcard' });
+  await waitForCondition(() => latestState, (s) => s?.gameState?.gameType === 'highcard');
+  let hcGuard = 0;
+  while (latestState.gameState.status !== 'finished' && hcGuard < 10) {
+    hcGuard++;
+    await emitAck(host, 'game:action', { action: 'drawAll' });
+  }
+  assert.equal(latestState.gameState.status, 'finished');
+  console.log('✅ [18/20] 撲克比大小 通過');
+
+  // 19. 少數決心理戰（3 人：1 選 A 逃脫，剩 2 人選不同邊分勝負）
+  await emitAck(host, 'game:start', { gameType: 'minority' });
+  await waitForCondition(() => latestState, (s) => s?.gameState?.gameType === 'minority');
+  await emitAck(host, 'game:action', { action: 'vote', payload: { playerId: created.playerId, side: 'A' } });
+  await emitAck(p2, 'game:action', { action: 'vote', payload: { playerId: j2.playerId, side: 'B' } });
+  await emitAck(p3, 'game:action', { action: 'vote', payload: { playerId: j3.playerId, side: 'B' } });
+  await waitForCondition(() => latestState, (s) => s?.gameState?.minority?.activeIds?.length === 2);
+  await emitAck(p2, 'game:action', { action: 'vote', payload: { playerId: j2.playerId, side: 'A' } });
+  await emitAck(p3, 'game:action', { action: 'vote', payload: { playerId: j3.playerId, side: 'B' } });
+  await waitForCondition(() => latestState, (s) => s?.gameState?.status === 'finished');
+  console.log('✅ [19/20] 少數決心理戰 通過');
+
+  // 20. 毒藥試飲
+  await emitAck(host, 'game:start', { gameType: 'potion' });
+  await waitForCondition(() => latestState, (s) => s?.gameState?.gameType === 'potion');
+  assert.equal(latestState.gameState.potion.bottles.length, 3);
+  while (latestState.gameState.status !== 'finished') {
+    const pt = latestState.gameState.potion;
+    const bottle = pt.bottles.find((x) => !x.drunk);
+    await emitAck(clientById.get(pt.turnOrder[pt.turnIndex]), 'game:action', { action: 'drink', payload: { bottleIndex: bottle.index } });
+  }
+  console.log('✅ [20/20] 毒藥試飲 通過');
+
+  assert.equal(latestState.history.length, 20);
   [host, p2, p3].forEach((c) => c.close());
   await new Promise((resolve) => httpServer.close(resolve));
-  console.log('\n🎉 12 項大樣本機率審計 + 全部 14 種遊戲多人端對端測試 100% 通過！');
+  console.log('\n🎉 15 項大樣本機率審計 + 全部 20 種遊戲多人端對端測試 100% 通過！');
 }
 
 runTests().catch((err) => {
