@@ -10,7 +10,12 @@ export const GAME_LIST = [
   { id: 'horse', name: '賽馬', icon: '🏇', desc: '按鈕比手速狂點衝刺！最後一個衝過終點線的人買單！' },
   { id: 'bomb', name: '炸彈傳遞', icon: '💣', desc: '引信長度未知，依序傳遞，在手中引爆者中獎！' },
   { id: 'crocodile', name: '鱷魚拔牙', icon: '🐊', desc: '共 10 顆牙齒，輪流按壓，觸發鱷魚咬下者買單！' },
-  { id: 'scratch', name: '刮刮樂', icon: '🎫', desc: '每人一張刮刮卡，刮開銀漆出現「買單」者中獎！' }
+  { id: 'scratch', name: '刮刮樂', icon: '🎫', desc: '每人一張刮刮卡，刮開銀漆出現「買單」者中獎！' },
+  { id: 'slot', name: '命運拉霸機', icon: '🎰', desc: '經典三軸拉霸機，聽牌心跳減速開出三連線者買單！' },
+  { id: 'roulette', name: '俄羅斯輪盤', icon: '🔫', desc: '左輪彈巢輪流扣板機或重轉彈巢，擊發實彈者買單！' },
+  { id: 'balloon', name: '充氣爆氣球', icon: '🎈', desc: '每回合自選打氣 1～3 下逼近極限，在手中撐爆者買單！' },
+  { id: 'stopwatch', name: '盲測讀秒', icon: '⏱️', desc: '計時隱藏後心算停錶，離目標秒數誤差最遠者買單！' },
+  { id: 'pirate', name: '海盜桶插劍', icon: '🏴‍☠️', desc: '12 洞海盜木桶輪流插劍，戳中機關彈飛海盜者買單！' }
 ];
 
 export const MULTIPLIER_STEPS = [0, 0.5, 1, 1.5, 2, 3, 5];

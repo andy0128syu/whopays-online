@@ -5,7 +5,11 @@ const animMemory = {
   wheelAngle: 0,
   wheelRaf: null,
   horseMountKey: null,
-  horseKeyHandler: null
+  horseKeyHandler: null,
+  slotSpinKey: null,
+  slotRaf: null,
+  stopwatchKey: null,
+  stopwatchRaf: null
 };
 
 function escapeHtml(str) {
@@ -32,8 +36,13 @@ function canControl(roomState, meId, targetPid) {
 
 export function resetAnimations() {
   if (animMemory.wheelRaf) cancelAnimationFrame(animMemory.wheelRaf);
+  if (animMemory.slotRaf) cancelAnimationFrame(animMemory.slotRaf);
+  if (animMemory.stopwatchRaf) cancelAnimationFrame(animMemory.stopwatchRaf);
   animMemory.wheelRaf = null;
+  animMemory.slotRaf = null;
+  animMemory.stopwatchRaf = null;
   animMemory.horseMountKey = null;
+  animMemory.stopwatchKey = null;
   if (animMemory.horseKeyHandler) {
     window.removeEventListener('keydown', animMemory.horseKeyHandler);
     animMemory.horseKeyHandler = null;
@@ -58,6 +67,11 @@ export function renderGameStage(container, roomState, meId, sendAction) {
     window.removeEventListener('keydown', animMemory.horseKeyHandler);
     animMemory.horseKeyHandler = null;
     animMemory.horseMountKey = null;
+  }
+  if (gs.gameType !== 'stopwatch' && animMemory.stopwatchRaf) {
+    cancelAnimationFrame(animMemory.stopwatchRaf);
+    animMemory.stopwatchRaf = null;
+    animMemory.stopwatchKey = null;
   }
 
   switch (gs.gameType) {
@@ -87,6 +101,21 @@ export function renderGameStage(container, roomState, meId, sendAction) {
       break;
     case 'scratch':
       renderScratch(container, roomState, gs, meId, sendAction);
+      break;
+    case 'slot':
+      renderSlot(container, roomState, gs, meId, sendAction);
+      break;
+    case 'roulette':
+      renderRoulette(container, roomState, gs, meId, sendAction);
+      break;
+    case 'balloon':
+      renderBalloon(container, roomState, gs, meId, sendAction);
+      break;
+    case 'stopwatch':
+      renderStopwatch(container, roomState, gs, meId, sendAction);
+      break;
+    case 'pirate':
+      renderPirate(container, roomState, gs, meId, sendAction);
       break;
     default:
       container.innerHTML = `<p class="muted">未知玩法</p>`;
@@ -806,5 +835,390 @@ function renderScratch(container, roomState, gs, meId, sendAction) {
     canvas.addEventListener('pointermove', scratchAt);
     canvas.addEventListener('pointerup', () => { drawing = false; });
     canvas.addEventListener('pointercancel', () => { drawing = false; });
+  });
+}
+
+/* ============================================================
+ * 10. 命運拉霸機（Slot Machine）
+ * ============================================================ */
+function renderSlot(container, roomState, gs, _meId, sendAction) {
+  const { slot } = gs;
+  const spinKey = `${gs.roundId}_${slot.spinId}`;
+
+  const renderReelContent = (sym) => {
+    if (!sym) return `<div class="slot-reel-card empty">❓</div>`;
+    return `<div class="slot-reel-card" style="background:${sym.color};">${escapeHtml(sym.name)}</div>`;
+  };
+
+  container.innerHTML = `
+    <div class="turn-banner">
+      <span>🎰 按下拉桿啟動三軸拉霸機，開出三連線大獎的人買單！</span>
+      <span id="slotStatusText" class="muted small">${slot.phase === 'spinning' ? '🌀 命運滾輪高速轉動中…' : slot.phase === 'finished' ? '🎉 三連線大獎開出！' : '準備就緒'}</span>
+    </div>
+    <div class="slot-machine">
+      <div class="slot-top-marquee">★ LUCKY PAY SLOT ★</div>
+      <div class="slot-window">
+        <div class="slot-reel" id="slotReel0">${renderReelContent(slot.phase === 'finished' ? slot.reels[0] : null)}</div>
+        <div class="slot-reel" id="slotReel1">${renderReelContent(slot.phase === 'finished' ? slot.reels[1] : null)}</div>
+        <div class="slot-reel" id="slotReel2">${renderReelContent(slot.phase === 'finished' ? slot.reels[2] : null)}</div>
+      </div>
+      <button id="btnSlotPull" class="btn btn-gold btn-lg" style="max-width:260px;" ${slot.phase !== 'ready' ? 'disabled' : ''}>
+        ${slot.phase === 'spinning' ? '🎰 滾動開獎中…' : slot.phase === 'finished' ? '🎉 已開獎' : '🕹️ 拉下拉桿！'}
+      </button>
+    </div>
+  `;
+
+  const btnPull = container.querySelector('#btnSlotPull');
+  if (btnPull) {
+    btnPull.addEventListener('click', () => {
+      sound.click();
+      sendAction('spin', {});
+    });
+  }
+
+  if (slot.phase === 'spinning' && animMemory.slotSpinKey !== spinKey) {
+    animMemory.slotSpinKey = spinKey;
+    if (animMemory.slotRaf) cancelAnimationFrame(animMemory.slotRaf);
+
+    const symbols = slot.symbols || [];
+    const delays = slot.stopDelaysMs || [1400, 2500, 4200];
+    const t0 = performance.now();
+    const lastSwap = [0, 0, 0];
+    const stopped = [false, false, false];
+    const statusEl = container.querySelector('#slotStatusText');
+
+    const step = (now) => {
+      const elapsed = now - t0;
+      let allStopped = true;
+
+      for (let i = 0; i < 3; i++) {
+        const el = container.querySelector(`#slotReel${i}`);
+        if (!el) return;
+        if (elapsed >= delays[i]) {
+          if (!stopped[i]) {
+            stopped[i] = true;
+            el.innerHTML = renderReelContent(slot.reels[i]);
+            el.classList.add('locked');
+            sound.safe();
+            if (i === 1 && statusEl) {
+              statusEl.textContent = '🔥 兩軸同人聽牌！！第三軸心跳減速中…';
+            }
+          }
+        } else {
+          allStopped = false;
+          // 第三軸在第二軸停下後進入戲劇化慢速心跳減速
+          const interval = i === 2 && elapsed > delays[1]
+            ? 85 + ((elapsed - delays[1]) / (delays[2] - delays[1])) * 260
+            : 65;
+          if (now - lastSwap[i] >= interval && symbols.length > 0) {
+            lastSwap[i] = now;
+            const sym = symbols[Math.floor(Math.random() * symbols.length)];
+            el.innerHTML = renderReelContent(sym);
+            if (i === 2 && elapsed > delays[1]) sound.tick();
+          }
+        }
+      }
+
+      if (!allStopped) {
+        animMemory.slotRaf = requestAnimationFrame(step);
+      }
+    };
+    animMemory.slotRaf = requestAnimationFrame(step);
+  }
+}
+
+/* ============================================================
+ * 11. 俄羅斯輪盤（Russian Roulette）
+ * ============================================================ */
+function renderRoulette(container, roomState, gs, meId, sendAction) {
+  const { roulette } = gs;
+  const currentPid = roulette.turnOrder[roulette.turnIndex];
+  const currentPlayer = getPlayer(roomState, currentPid);
+  const myTurn = gs.status !== 'finished' && canControl(roomState, meId, currentPid);
+
+  const N = roulette.totalChambers;
+  const cx = 110;
+  const cy = 110;
+  const ringR = 62;
+  const holeR = N > 6 ? 16 : 20;
+
+  let holesSvg = '';
+  for (let i = 0; i < N; i++) {
+    const ch = roulette.chambers[i];
+    const angle = (i / N) * Math.PI * 2 - Math.PI / 2;
+    const x = cx + Math.cos(angle) * ringR;
+    const y = cy + Math.sin(angle) * ringR;
+    let fill = '#334155';
+    let stroke = '#94a3b8';
+    let text = `${i + 1}`;
+    if (ch.hit) {
+      fill = '#dc2626';
+      stroke = '#fef08a';
+      text = '💥';
+    } else if (ch.fired) {
+      fill = '#0f172a';
+      stroke = '#475569';
+      text = '×';
+    }
+    holesSvg += `
+      <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${holeR}" fill="${fill}" stroke="${stroke}" stroke-width="3" />
+      <text x="${x.toFixed(1)}" y="${(y + 5).toFixed(1)}" text-anchor="middle" fill="#fff" font-size="${ch.hit ? 16 : 13}" font-weight="900">${text}</text>
+    `;
+  }
+
+  const remainingShots = roulette.totalChambers - roulette.firedCount;
+
+  container.innerHTML = `
+    <div class="turn-banner ${myTurn ? 'my-turn' : ''}">
+      <span>🔫 ${gs.status === 'finished' ? '實彈擊發！' : `輪到 <strong style="color:${currentPlayer?.color}">${escapeHtml(currentPlayer?.name)}</strong> 扣板機${myTurn ? '（輪到你啦！）' : ''}`}</span>
+      <span class="muted small">剩餘 ${remainingShots} / ${roulette.totalChambers} 發</span>
+    </div>
+    <div class="roulette-stage">
+      <svg class="cylinder-svg ${roulette.exploded ? 'boom' : ''}" viewBox="0 0 220 220">
+        <circle cx="110" cy="110" r="98" fill="#1e293b" stroke="#64748b" stroke-width="6" />
+        <circle cx="110" cy="110" r="18" fill="#94a3b8" stroke="#e2e8f0" stroke-width="3" />
+        ${holesSvg}
+      </svg>
+      <p class="muted small" style="margin:0;">${escapeHtml(roulette.lastLog)}</p>
+      ${
+        gs.status !== 'finished'
+          ? `<div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+              <button id="btnRoulettePull" class="btn btn-primary btn-lg" style="width:auto;" ${myTurn ? '' : 'disabled'}>🔫 直接扣板機</button>
+              <button id="btnRouletteSpinPull" class="btn btn-gold btn-lg" style="width:auto;" ${myTurn ? '' : 'disabled'}>🌀 重轉彈巢再扣</button>
+            </div>`
+          : ''
+      }
+    </div>
+  `;
+
+  const btnPull = container.querySelector('#btnRoulettePull');
+  const btnSpinPull = container.querySelector('#btnRouletteSpinPull');
+  if (btnPull) {
+    btnPull.addEventListener('click', () => {
+      sound.click();
+      sendAction('pull', {});
+    });
+  }
+  if (btnSpinPull) {
+    btnSpinPull.addEventListener('click', () => {
+      sound.tick();
+      sendAction('spinAndPull', {});
+    });
+  }
+}
+
+/* ============================================================
+ * 12. 充氣爆氣球（Balloon Pump）
+ * ============================================================ */
+function renderBalloon(container, roomState, gs, meId, sendAction) {
+  const { balloon } = gs;
+  const currentPid = balloon.turnOrder[balloon.turnIndex];
+  const currentPlayer = getPlayer(roomState, currentPid);
+  const myTurn = gs.status !== 'finished' && canControl(roomState, meId, currentPid);
+
+  const scale = (0.72 + (balloon.pressure / 100) * 0.72).toFixed(2);
+  const dangerCls = balloon.popped ? 'popped' : balloon.pressure >= 68 ? 'shake-hard' : balloon.pressure >= 42 ? 'shake-soft' : '';
+
+  container.innerHTML = `
+    <div class="turn-banner ${myTurn ? 'my-turn' : ''}">
+      <span>🎈 ${gs.status === 'finished' ? '氣球爆掉啦！' : `輪到 <strong style="color:${currentPlayer?.color}">${escapeHtml(currentPlayer?.name)}</strong> 打氣${myTurn ? '（輪到你啦！）' : ''}`}</span>
+      <span class="muted small">累計打氣 ${balloon.pumps} 下</span>
+    </div>
+    <div class="balloon-stage">
+      <div class="balloon-arena">
+        <div class="balloon-orb ${dangerCls}" style="transform: scale(${scale});">
+          ${balloon.popped ? '💥' : '🎈'}
+        </div>
+      </div>
+      <div class="pressure-bar-wrap">
+        <div class="pressure-bar-fill" style="width:${balloon.pressure}%;"></div>
+      </div>
+      <p class="muted small" style="margin:0;">${escapeHtml(balloon.lastLog)}</p>
+      ${
+        gs.status !== 'finished'
+          ? `<div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+              <button class="btn btn-outline btn-pump" data-cnt="1" ${myTurn ? '' : 'disabled'}>💨 打 1 下</button>
+              <button class="btn btn-gold btn-pump" data-cnt="2" ${myTurn ? '' : 'disabled'}>💨💨 打 2 下</button>
+              <button class="btn btn-primary btn-pump" data-cnt="3" ${myTurn ? '' : 'disabled'}>💨💨💨 打 3 下</button>
+            </div>`
+          : ''
+      }
+    </div>
+  `;
+
+  container.querySelectorAll('.btn-pump').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('pump', { count: Number(btn.dataset.cnt) });
+    });
+  });
+}
+
+/* ============================================================
+ * 13. 盲測讀秒挑戰（Stop the Clock）
+ * ============================================================ */
+function renderStopwatch(container, roomState, gs, meId, sendAction) {
+  const { stopwatch } = gs;
+  const isHost = meId === roomState.hostId;
+  const myPart = stopwatch.participants.find((p) => p.id === meId);
+  const myRec = myPart ? stopwatch.records[meId] : null;
+  const myHideAt = stopwatch.hideAtMap[meId] ?? 2.5;
+
+  const targetBtns =
+    isHost && stopwatch.phase === 'ready'
+      ? `<div class="pill-group" style="justify-content:center;margin-top:8px;">
+          ${[5.0, 6.66, 7.77, 8.88, 10.0]
+            .map(
+              (v) =>
+                `<button class="pill-btn ${stopwatch.targetSec === v ? 'active' : ''}" data-swtarget="${v}">${v.toFixed(2)} 秒</button>`
+            )
+            .join('')}
+        </div>`
+      : '';
+
+  const boardHtml = stopwatch.participants
+    .map((p) => {
+      const rec = stopwatch.records[p.id];
+      let statusHtml = '<span class="muted">計時中…</span>';
+      if (stopwatch.phase === 'ready') {
+        statusHtml = `<span class="muted tiny">將於 ${(stopwatch.hideAtMap[p.id] ?? 2.5).toFixed(1)}s 遮蔽</span>`;
+      } else if (rec && gs.status !== 'finished') {
+        statusHtml = '<span style="color:#059669;font-weight:800;">✅ 已鎖定停錶</span>';
+      } else if (rec && gs.status === 'finished') {
+        statusHtml = `<strong>${rec.elapsedSec.toFixed(2)}s</strong> <small class="muted">(誤差 ${rec.diffSec.toFixed(2)}s)</small>`;
+      }
+      return `
+        <div class="sw-player-chip" style="border-left:4px solid ${p.color};">
+          <strong style="color:${p.color};">${escapeHtml(p.name)}</strong>
+          <span>${statusHtml}</span>
+        </div>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner">
+      <span>⏱️ 目標 <strong>${stopwatch.targetSec.toFixed(2)} 秒</strong>！數字遮蔽後靠默數停錶，誤差最遠者買單！</span>
+      ${isHost && stopwatch.phase === 'running' ? `<button id="btnSwForce" class="btn btn-xs btn-outline">強制揭曉</button>` : ''}
+    </div>
+    <div class="sw-hero">
+      <div class="muted small">目標秒數：${stopwatch.targetSec.toFixed(2)} 秒${myPart ? `（你的數字將在 ${myHideAt.toFixed(2)} 秒時隱藏）` : ''}</div>
+      <div id="swDisplay" class="sw-clock">${stopwatch.phase === 'ready' ? '0.00' : stopwatch.phase === 'finished' ? '已揭曉' : '0.00'}</div>
+      ${targetBtns}
+      <div style="margin-top:14px;">
+        ${
+          stopwatch.phase === 'ready'
+            ? `<button id="btnSwStart" class="btn btn-primary btn-lg" style="max-width:260px;" ${isHost ? '' : 'disabled'}>
+                ${isHost ? '▶️ 開始計時！' : '⏳ 等待房主開始計時…'}
+              </button>`
+            : stopwatch.phase === 'running' && myPart
+              ? `<button id="btnSwStop" class="btn-horse-sprint" style="max-width:280px;" ${myRec ? 'disabled' : ''}>
+                  ${myRec ? '✅ 已鎖定！等待其他人…' : '⏹️ 按這裡停錶！'}
+                </button>`
+              : ''
+        }
+      </div>
+    </div>
+    <div class="sw-board">${boardHtml}</div>
+  `;
+
+  container.querySelectorAll('[data-swtarget]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('setTarget', { targetSec: Number(btn.dataset.swtarget) });
+    });
+  });
+
+  const btnStart = container.querySelector('#btnSwStart');
+  if (btnStart) {
+    btnStart.addEventListener('click', () => {
+      sound.click();
+      sendAction('startClock', {});
+    });
+  }
+
+  const btnStop = container.querySelector('#btnSwStop');
+  if (btnStop && myPart) {
+    btnStop.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (btnStop.disabled) return;
+      sound.safe();
+      sendAction('stop', { playerId: myPart.id });
+    });
+  }
+
+  const btnForce = container.querySelector('#btnSwForce');
+  if (btnForce) {
+    btnForce.addEventListener('click', () => {
+      sound.click();
+      sendAction('forceReveal', {});
+    });
+  }
+
+  // 啟動本機 60fps 跑錶顯示（超過個人 hideAtSec 立刻遮蔽為 ??.??）
+  if (stopwatch.phase === 'running' && stopwatch.startedAt) {
+    if (animMemory.stopwatchRaf) cancelAnimationFrame(animMemory.stopwatchRaf);
+    const displayEl = container.querySelector('#swDisplay');
+    const tickClock = () => {
+      if (!displayEl || !document.body.contains(displayEl)) return;
+      const elapsed = Math.max(0, (Date.now() - stopwatch.startedAt) / 1000);
+      if (myRec) {
+        displayEl.textContent = '🔒 已停錶';
+        return;
+      }
+      if (elapsed >= myHideAt) {
+        displayEl.textContent = '??.?? 🙈';
+      } else {
+        displayEl.textContent = `${elapsed.toFixed(2)} s`;
+      }
+      animMemory.stopwatchRaf = requestAnimationFrame(tickClock);
+    };
+    animMemory.stopwatchRaf = requestAnimationFrame(tickClock);
+  }
+}
+
+/* ============================================================
+ * 14. 海盜桶插劍（Pop-Up Pirate）
+ * ============================================================ */
+function renderPirate(container, roomState, gs, meId, sendAction) {
+  const { pirate } = gs;
+  const currentPid = pirate.turnOrder[pirate.turnIndex];
+  const currentPlayer = getPlayer(roomState, currentPid);
+  const myTurn = gs.status !== 'finished' && canControl(roomState, meId, currentPid);
+
+  const slotsHtml = pirate.slots
+    .map((s) => {
+      const style = s.stabbed ? `background:${s.color};border-color:#fff;color:#fff;` : '';
+      const disabled = s.stabbed || gs.status === 'finished' || !myTurn;
+      return `
+        <button class="pirate-slot ${s.stabbed ? 'stabbed' : ''} ${s.triggered ? 'triggered' : ''}" data-sidx="${s.index}" style="${style}" ${disabled ? 'disabled' : ''}>
+          ${s.triggered ? '💥' : s.stabbed ? '🗡️' : s.index + 1}
+        </button>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="turn-banner ${myTurn ? 'my-turn' : ''}">
+      <span>🏴‍☠️ ${gs.status === 'finished' ? '海盜一飛沖天啦！' : `輪到 <strong style="color:${currentPlayer?.color}">${escapeHtml(currentPlayer?.name)}</strong> 選洞插劍${myTurn ? '（輪到你啦！）' : ''}`}</span>
+      <span class="muted small">${escapeHtml(pirate.lastLog)}</span>
+    </div>
+    <div class="pirate-stage">
+      <div class="pirate-head ${pirate.popped ? 'popped' : ''}">
+        ${pirate.popped ? '🚀🏴‍☠️' : '🏴‍☠️'}
+      </div>
+      <div class="pirate-barrel">
+        <div class="pirate-hoop"></div>
+        <div class="pirate-slots-grid">${slotsHtml}</div>
+        <div class="pirate-hoop"></div>
+      </div>
+    </div>
+  `;
+
+  container.querySelectorAll('.pirate-slot').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('stab', { slotIndex: Number(btn.dataset.sidx) });
+    });
   });
 }

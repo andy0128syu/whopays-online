@@ -1467,4 +1467,247 @@ input:focus {
   font-weight: 700;
 }
 
+/* ==================== 10. 拉霸機 ==================== */
+.slot-machine {
+  max-width: 480px;
+  margin: 0 auto;
+  background: linear-gradient(180deg, #b91c1c, #7f1d1d);
+  border: 4px solid var(--gold);
+  border-radius: 22px;
+  padding: 18px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  box-shadow: 0 12px 30px rgba(127, 29, 29, 0.32);
+}
+
+.slot-top-marquee {
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: #fef08a;
+  font-size: 0.92rem;
+}
+
+.slot-window {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  width: 100%;
+  background: #1f1414;
+  padding: 12px;
+  border-radius: 14px;
+  border: 3px solid #f2b51d;
+}
+
+.slot-reel {
+  height: 96px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.slot-reel.locked {
+  box-shadow: 0 0 0 3px #fef08a;
+}
+
+.slot-reel-card {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-weight: 900;
+  font-size: 1.05rem;
+  padding: 6px;
+  text-align: center;
+}
+
+.slot-reel-card.empty {
+  background: #f1f5f9;
+  color: #64748b;
+  font-size: 2rem;
+}
+
+/* ==================== 11. 俄羅斯輪盤 ==================== */
+.roulette-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.cylinder-svg {
+  width: 210px;
+  height: 210px;
+  transition: transform 0.35s ease;
+}
+
+.cylinder-svg.boom {
+  transform: scale(1.08);
+  filter: drop-shadow(0 0 18px rgba(220, 38, 38, 0.7));
+}
+
+/* ==================== 12. 充氣爆氣球 ==================== */
+.balloon-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.balloon-arena {
+  height: 170px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.balloon-orb {
+  font-size: 5rem;
+  line-height: 1;
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+  user-select: none;
+}
+
+.balloon-orb.shake-soft {
+  animation: balloonShake 0.45s infinite;
+}
+
+.balloon-orb.shake-hard {
+  animation: balloonShake 0.18s infinite;
+  filter: drop-shadow(0 0 14px rgba(220, 38, 38, 0.65));
+}
+
+@keyframes balloonShake {
+  0%, 100% { margin-left: 0; }
+  25% { margin-left: -6px; }
+  75% { margin-left: 6px; }
+}
+
+.pressure-bar-wrap {
+  width: 100%;
+  max-width: 340px;
+  height: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.pressure-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #f59e0b, #dc2626);
+  transition: width 0.25s ease;
+}
+
+/* ==================== 13. 盲測讀秒 ==================== */
+.sw-hero {
+  text-align: center;
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: 16px;
+  padding: 18px 14px;
+  margin-bottom: 14px;
+}
+
+.sw-clock {
+  font-size: 2.8rem;
+  font-weight: 900;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+  margin: 6px 0;
+}
+
+.sw-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.sw-player-chip {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.86rem;
+}
+
+/* ==================== 14. 海盜桶插劍 ==================== */
+.pirate-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 12px;
+}
+
+.pirate-head {
+  font-size: 3.4rem;
+  line-height: 1;
+  margin-bottom: -10px;
+  z-index: 2;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pirate-head.popped {
+  transform: translateY(-42px) scale(1.3) rotate(12deg);
+}
+
+.pirate-barrel {
+  width: 100%;
+  max-width: 440px;
+  background: linear-gradient(180deg, #92400e, #78350f);
+  border: 4px solid #451a03;
+  border-radius: 24px;
+  padding: 14px 16px;
+  box-shadow: inset 0 0 24px rgba(0, 0, 0, 0.35);
+}
+
+.pirate-hoop {
+  height: 8px;
+  background: #475569;
+  border-radius: 999px;
+  margin: 4px 0 12px;
+}
+
+.pirate-barrel .pirate-hoop:last-child {
+  margin: 12px 0 4px;
+}
+
+.pirate-slots-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+
+.pirate-slot {
+  height: 48px;
+  border-radius: 12px;
+  border: 2px solid #d97706;
+  background: #291408;
+  color: #fde68a;
+  font-weight: 900;
+  font-size: 0.95rem;
+  cursor: pointer;
+  transition: transform 0.12s;
+}
+
+.pirate-slot:hover:not(:disabled) {
+  transform: scale(1.06);
+  border-color: #fef08a;
+}
+
+.pirate-slot.triggered {
+  transform: scale(1.14);
+  box-shadow: 0 0 16px rgba(254, 240, 138, 0.9);
+}
+
+
 

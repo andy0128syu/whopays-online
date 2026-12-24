@@ -23,6 +23,10 @@ export function clearRoomTimers(room) {
     clearInterval(room._horseBotTimer);
     room._horseBotTimer = null;
   }
+  if (room && room._stopwatchBotTimers) {
+    for (const t of room._stopwatchBotTimers) clearTimeout(t);
+    room._stopwatchBotTimers = [];
+  }
 }
 
 export function pickNextGameType(room, explicitGameType = null) {
@@ -121,6 +125,21 @@ export function startGameRound(room, explicitGameType = null) {
       break;
     case 'scratch':
       specific = initScratch(eligible);
+      break;
+    case 'slot':
+      specific = initSlot(eligible, weightMap);
+      break;
+    case 'roulette':
+      specific = initRoulette(eligible, weightMap);
+      break;
+    case 'balloon':
+      specific = initBalloon(eligible, weightMap);
+      break;
+    case 'stopwatch':
+      specific = initStopwatch(eligible, weightMap);
+      break;
+    case 'pirate':
+      specific = initPirate(eligible, weightMap);
       break;
     default:
       specific = initLadder(eligible, weightMap);
@@ -225,6 +244,16 @@ export function handleGameAction(room, actorId, action, payload = {}, onAsyncUpd
       return actionCrocodile(room, actorId, action, payload);
     case 'scratch':
       return actionScratch(room, actorId, action, payload);
+    case 'slot':
+      return actionSlot(room, actorId, action, payload, onAsyncUpdate);
+    case 'roulette':
+      return actionRoulette(room, actorId, action, payload);
+    case 'balloon':
+      return actionBalloon(room, actorId, action, payload);
+    case 'stopwatch':
+      return actionStopwatch(room, actorId, action, payload, onAsyncUpdate);
+    case 'pirate':
+      return actionPirate(room, actorId, action, payload);
     default:
       return { error: '未知的遊戲類型。' };
   }
@@ -1177,6 +1206,477 @@ export function sanitizeGameState(gs) {
   if (gs.bomb) copy.bomb = gs.bomb;
   if (gs.crocodile) copy.crocodile = gs.crocodile;
   if (gs.scratch) copy.scratch = gs.scratch;
+  if (gs.slot) copy.slot = gs.slot;
+  if (gs.roulette) copy.roulette = gs.roulette;
+  if (gs.balloon) copy.balloon = gs.balloon;
+  if (gs.pirate) copy.pirate = gs.pirate;
+
+  // 盲測讀秒：在尚未全員停錶結算前，隱藏其他人的精準秒數與誤差，只透露誰已鎖定
+  if (gs.stopwatch) {
+    const sw = gs.stopwatch;
+    const isFinished = gs.status === 'finished';
+    const maskedRecords = {};
+    for (const [pid, rec] of Object.entries(sw.records || {})) {
+      maskedRecords[pid] = isFinished
+        ? rec
+        : { locked: true };
+    }
+    copy.stopwatch = {
+      ...sw,
+      records: maskedRecords
+    };
+  }
 
   return copy;
+}
+
+/* ============================================================
+ * 10. 命運拉霸機（Slot Machine）— 嚴格無偏 P(i) = w_i / Σw
+ * ============================================================ */
+function initSlot(eligible, weightMap) {
+  const picked = weightedPickPlayers(eligible, weightMap, 1)[0];
+  return {
+    slot: {
+      phase: 'ready', // 'ready' | 'spinning' | 'finished'
+      spinId: 0,
+      symbols: eligible.map((p) => ({ id: p.id, name: p.name, color: p.color })),
+      reels: [null, null, null],
+      stopDelaysMs: [1400, 2500, 4200],
+      durationMs: 4400
+    },
+    _internal: {
+      loserId: picked.id
+    }
+  };
+}
+
+function actionSlot(room, actorId, action, _payload, onAsyncUpdate) {
+  const gs = room.gameState;
+  const { slot, _internal } = gs;
+  if (action !== 'spin') return { error: '無效的拉霸機操作。' };
+  if (slot.phase !== 'ready') return { error: '拉霸機已經轉動了！' };
+
+  const loser = room.players.find((p) => p.id === _internal.loserId) || room.players[0];
+  const loserSym = { id: loser.id, name: loser.name, color: loser.color };
+
+  slot.phase = 'spinning';
+  slot.spinId += 1;
+  slot.reels = [loserSym, loserSym, loserSym];
+  gs.status = 'animating';
+
+  const capturedRound = gs.roundNumber;
+  const capturedSpin = slot.spinId;
+
+  setTimeout(() => {
+    if (!room.gameState || room.gameState.roundNumber !== capturedRound) return;
+    if (room.gameState.gameType !== 'slot' || room.gameState.slot.spinId !== capturedSpin) return;
+    room.gameState.slot.phase = 'finished';
+    finalizeRound(room, loser.id, `🎰 三連線大獎！！命運拉霸機停在【${loser.name}｜${loser.name}｜${loser.name}】！`);
+    if (onAsyncUpdate) onAsyncUpdate();
+  }, slot.durationMs);
+
+  return { ok: true };
+}
+
+/* ============================================================
+ * 11. 俄羅斯輪盤（Russian Roulette）— 嚴格無偏 P(i) = w_i / Σw
+ * ============================================================ */
+function initRoulette(eligible, weightMap) {
+  const turnOrder = cryptoShuffle(eligible.map((p) => p.id));
+  const totalChambers = Math.max(6, eligible.length);
+  const targetLoser = weightedPickPlayers(eligible, weightMap, 1)[0];
+  const loserIdx = turnOrder.indexOf(targetLoser.id);
+
+  const candidateSteps = [];
+  for (let step = 1; step <= totalChambers; step++) {
+    if ((step - 1) % turnOrder.length === loserIdx) {
+      candidateSteps.push(step);
+    }
+  }
+  const fatalStep = candidateSteps[cryptoInt(0, candidateSteps.length - 1)] || 1;
+
+  return {
+    roulette: {
+      turnOrder,
+      turnIndex: 0,
+      totalChambers,
+      chambers: Array.from({ length: totalChambers }, (_, i) => ({
+        index: i,
+        fired: false,
+        hit: false,
+        firedBy: null
+      })),
+      firedCount: 0,
+      spinCount: 0,
+      exploded: false,
+      lastLog: `🔫 ${totalChambers} 發左輪彈巢內藏 1 顆實彈，輪流選擇「直接扣板機」或「重轉彈巢再扣」！`
+    },
+    _internal: {
+      fatalStep
+    }
+  };
+}
+
+function actionRoulette(room, actorId, action) {
+  const gs = room.gameState;
+  const { roulette, _internal } = gs;
+  if (action !== 'pull' && action !== 'spinAndPull') {
+    return { error: '無效的俄羅斯輪盤操作。' };
+  }
+
+  const currentPid = roulette.turnOrder[roulette.turnIndex];
+  if (!canActForPlayer(room, actorId, currentPid)) {
+    const cur = room.players.find((p) => p.id === currentPid);
+    return { error: `現在輪到 ${cur?.name || '下一位'} 扣板機！` };
+  }
+
+  const player = room.players.find((p) => p.id === currentPid);
+  const didSpin = action === 'spinAndPull';
+  if (didSpin) roulette.spinCount += 1;
+
+  const slotIdx = roulette.firedCount;
+  roulette.firedCount += 1;
+  const chamber = roulette.chambers[slotIdx];
+  if (chamber) {
+    chamber.fired = true;
+    chamber.firedBy = currentPid;
+  }
+
+  if (roulette.firedCount >= _internal.fatalStep) {
+    if (chamber) chamber.hit = true;
+    roulette.exploded = true;
+    roulette.lastLog = `💥 碰！！${player.name}${didSpin ? '重轉彈巢後' : ''}扣下第 ${roulette.firedCount} 發，擊中實彈！`;
+    finalizeRound(
+      room,
+      currentPid,
+      `${player.name} 在第 ${roulette.firedCount} / ${roulette.totalChambers} 發扣下板機，擊發實彈買單！`
+    );
+    return { ok: true };
+  }
+
+  roulette.lastLog = `😮‍💨 咔嗒！${player.name}${didSpin ? '重轉彈巢後' : ''}擊發空包彈（剩餘 ${roulette.totalChambers - roulette.firedCount} 發）！`;
+  roulette.turnIndex = (roulette.turnIndex + 1) % roulette.turnOrder.length;
+  return { ok: true };
+}
+
+/* ============================================================
+ * 12. 充氣爆氣球（Balloon Pump）— 嚴格無偏 P(i) = w_i / Σw
+ * ============================================================ */
+function initBalloon(eligible, weightMap) {
+  const turnOrder = cryptoShuffle(eligible.map((p) => p.id));
+  const targetLoser = weightedPickPlayers(eligible, weightMap, 1)[0];
+  const minSafePumps = cryptoInt(
+    Math.max(3, eligible.length),
+    Math.max(5, eligible.length * 2)
+  );
+  const hardCapPumps = minSafePumps + eligible.length * 2;
+
+  return {
+    balloon: {
+      turnOrder,
+      turnIndex: 0,
+      pumps: 0,
+      pressure: 10, // 視覺壓力百分比 10..100
+      popped: false,
+      lastLog: '🎈 輪流選擇打氣 1～3 下！敢多打幾下就能逼死下一位，但小心當場撐爆！'
+    },
+    _internal: {
+      targetLoserId: targetLoser.id,
+      minSafePumps,
+      hardCapPumps
+    }
+  };
+}
+
+function actionBalloon(room, actorId, action, payload) {
+  const gs = room.gameState;
+  const { balloon, _internal } = gs;
+  if (action !== 'pump') return { error: '無效的氣球操作。' };
+
+  const currentPid = balloon.turnOrder[balloon.turnIndex];
+  if (!canActForPlayer(room, actorId, currentPid)) {
+    const cur = room.players.find((p) => p.id === currentPid);
+    return { error: `現在輪到 ${cur?.name || '下一位'} 打氣！` };
+  }
+
+  const count = Math.max(1, Math.min(3, Math.floor(Number(payload.count) || 1)));
+  const player = room.players.find((p) => p.id === currentPid);
+  balloon.pumps += count;
+
+  // 若輪到預定目標且已過安全門檻，依本次打氣數（1/2/3下）給予遞增當場引爆率，達上限必爆
+  let shouldPop = false;
+  if (currentPid === _internal.targetLoserId && balloon.pumps >= _internal.minSafePumps) {
+    if (balloon.pumps >= _internal.hardCapPumps) {
+      shouldPop = true;
+    } else {
+      const popChance = count === 3 ? 0.95 : count === 2 ? 0.8 : 0.65;
+      if (cryptoFloat() < popChance) {
+        shouldPop = true;
+      }
+    }
+  }
+
+  if (shouldPop) {
+    balloon.popped = true;
+    balloon.pressure = 100;
+    balloon.lastLog = `💥 砰！！${player.name} 狠心打氣 ${count} 下，氣球當場爆裂！`;
+    finalizeRound(
+      room,
+      currentPid,
+      `累積打氣第 ${balloon.pumps} 下時，氣球在 ${player.name} 手中「砰」一聲撐爆！`
+    );
+    return { ok: true };
+  }
+
+  // 安全膨脹，最高停在 93% 劇烈抖動
+  const ratio = balloon.pumps / Math.max(1, _internal.hardCapPumps);
+  balloon.pressure = Math.min(93, Math.round(12 + ratio * 81));
+  balloon.lastLog = `💨 ${player.name} 打了 ${count} 下氣球還沒爆（累計 ${balloon.pumps} 下）！`;
+  balloon.turnIndex = (balloon.turnIndex + 1) % balloon.turnOrder.length;
+  return { ok: true };
+}
+
+/* ============================================================
+ * 13. 盲測讀秒挑戰（Stop the Clock）— 技巧對決＋餐費影響遮蔽秒數
+ * ============================================================ */
+const STOPWATCH_TARGETS = [5.0, 6.66, 7.77, 8.88, 10.0];
+
+function initStopwatch(eligible, weightMap) {
+  const targetSec = STOPWATCH_TARGETS[cryptoInt(0, STOPWATCH_TARGETS.length - 1)];
+  const avgW =
+    eligible.reduce((s, p) => s + (weightMap.get(p.id) || 1), 0) /
+    Math.max(1, eligible.length);
+
+  const hideAtMap = {};
+  for (const p of eligible) {
+    const w = weightMap.get(p.id) || 1;
+    const ratio = avgW > 0 ? w / avgW : 1;
+    // 基準在目標秒數 32% 處隱藏；權重越高越早遮蔽（最低 1.0 秒），越低越晚遮蔽（最高目標的 55%）
+    const rawHide = (targetSec * 0.34) / Math.pow(ratio, 0.35);
+    hideAtMap[p.id] = Number(Math.min(targetSec * 0.55, Math.max(1.0, rawHide)).toFixed(2));
+  }
+
+  return {
+    stopwatch: {
+      phase: 'ready', // 'ready' | 'running' | 'finished'
+      targetSec,
+      hideAtMap,
+      startedAt: null,
+      participants: eligible.map((p) => ({
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        isLocalProxy: p.isLocalProxy
+      })),
+      records: {} // { [pid]: { elapsedSec, diffSec } }
+    },
+    _internal: {}
+  };
+}
+
+function finalizeStopwatchIfComplete(room, force = false) {
+  const gs = room.gameState;
+  const { stopwatch } = gs;
+  if (stopwatch.phase !== 'running') return;
+
+  const allDone = stopwatch.participants.every((p) => Boolean(stopwatch.records[p.id]));
+  if (!allDone && !force) return;
+
+  // 若強制收尾，尚未停錶者以當前時間結算
+  const nowSec = Number(((Date.now() - stopwatch.startedAt) / 1000).toFixed(2));
+  for (const p of stopwatch.participants) {
+    if (!stopwatch.records[p.id]) {
+      const diff = Number(Math.abs(nowSec - stopwatch.targetSec).toFixed(2));
+      stopwatch.records[p.id] = { elapsedSec: nowSec, diffSec: diff };
+    }
+  }
+
+  // 找出誤差最遠者（若誤差完全相同，依有效權重抽樣決定）
+  const entries = stopwatch.participants.map((p) => ({
+    id: p.id,
+    name: p.name,
+    ...stopwatch.records[p.id]
+  }));
+  const maxDiff = Math.max(...entries.map((e) => e.diffSec));
+  const worst = entries.filter((e) => e.diffSec === maxDiff);
+
+  let loserEntry = worst[0];
+  if (worst.length > 1) {
+    const wMap = new Map(Object.entries(gs.effectiveWeights || {}));
+    const picked = weightedPickPlayers(worst, wMap, 1)[0];
+    loserEntry = picked || worst[0];
+  }
+
+  stopwatch.phase = 'finished';
+  finalizeRound(
+    room,
+    loserEntry.id,
+    `目標 ${stopwatch.targetSec.toFixed(2)} 秒！${loserEntry.name} 停在 ${loserEntry.elapsedSec.toFixed(2)} 秒（誤差 ${loserEntry.diffSec.toFixed(2)} 秒，全場最不準）！`
+  );
+}
+
+function actionStopwatch(room, actorId, action, payload, onAsyncUpdate) {
+  const gs = room.gameState;
+  const { stopwatch } = gs;
+
+  if (action === 'setTarget') {
+    if (actorId !== room.hostId) return { error: '只有房主可以變更目標秒數。' };
+    if (stopwatch.phase !== 'ready') return { error: '計時已經開始，無法變更目標秒數。' };
+    const nextSec = Number(payload.targetSec);
+    if (!STOPWATCH_TARGETS.includes(nextSec)) return { error: '無效的目標秒數。' };
+    stopwatch.targetSec = nextSec;
+    // 依新目標重算遮蔽時間
+    const eligible = room.players.filter((p) => gs.eligibleIds.includes(p.id));
+    const avgW =
+      eligible.reduce((s, p) => s + (gs.effectiveWeights[p.id] || 1), 0) /
+      Math.max(1, eligible.length);
+    for (const p of eligible) {
+      const w = gs.effectiveWeights[p.id] || 1;
+      const ratio = avgW > 0 ? w / avgW : 1;
+      const rawHide = (nextSec * 0.34) / Math.pow(ratio, 0.35);
+      stopwatch.hideAtMap[p.id] = Number(Math.min(nextSec * 0.55, Math.max(1.0, rawHide)).toFixed(2));
+    }
+    return { ok: true };
+  }
+
+  if (action === 'startClock') {
+    if (actorId !== room.hostId) return { error: '只有房主可以按下開始計時。' };
+    if (stopwatch.phase !== 'ready') return { error: '計時已經進行中！' };
+    stopwatch.phase = 'running';
+    stopwatch.startedAt = Date.now();
+
+    // 若有同機代打玩家，自動安排帶自然人類誤差的模擬停錶
+    const proxies = stopwatch.participants.filter((p) => p.isLocalProxy);
+    if (proxies.length > 0) {
+      clearRoomTimers(room);
+      room._stopwatchBotTimers = [];
+      const capturedRound = gs.roundNumber;
+      for (const p of proxies) {
+        const offset = (cryptoFloat() - 0.5) * 2.2; // -1.1s ~ +1.1s
+        const botSec = Math.max(1.5, stopwatch.targetSec + offset);
+        const timer = setTimeout(() => {
+          if (
+            !room.gameState ||
+            room.gameState.roundNumber !== capturedRound ||
+            room.gameState.gameType !== 'stopwatch' ||
+            room.gameState.stopwatch.phase !== 'running'
+          ) {
+            return;
+          }
+          if (!room.gameState.stopwatch.records[p.id]) {
+            const elapsed = Number(((Date.now() - room.gameState.stopwatch.startedAt) / 1000).toFixed(2));
+            const diff = Number(Math.abs(elapsed - room.gameState.stopwatch.targetSec).toFixed(2));
+            room.gameState.stopwatch.records[p.id] = { elapsedSec: elapsed, diffSec: diff };
+            finalizeStopwatchIfComplete(room, false);
+            if (onAsyncUpdate) onAsyncUpdate();
+          }
+        }, Math.round(botSec * 1000));
+        room._stopwatchBotTimers.push(timer);
+      }
+    }
+    return { ok: true };
+  }
+
+  if (action === 'stop') {
+    if (stopwatch.phase !== 'running') return { error: '請等房主按下開始計時！' };
+    const targetId = payload.playerId || actorId;
+    if (!stopwatch.participants.some((p) => p.id === targetId)) {
+      return { error: '您不在本局挑戰名單內。' };
+    }
+    if (!canActForPlayer(room, actorId, targetId)) {
+      return { error: '請由本人按下自己的停錶！' };
+    }
+    if (stopwatch.records[targetId]) return { ok: true };
+
+    const elapsedSec = Number(((Date.now() - stopwatch.startedAt) / 1000).toFixed(2));
+    const diffSec = Number(Math.abs(elapsedSec - stopwatch.targetSec).toFixed(2));
+    stopwatch.records[targetId] = { elapsedSec, diffSec };
+    finalizeStopwatchIfComplete(room, false);
+    return { ok: true };
+  }
+
+  if (action === 'forceReveal') {
+    if (actorId !== room.hostId) return { error: '只有房主可以強制結算。' };
+    finalizeStopwatchIfComplete(room, true);
+    return { ok: true };
+  }
+
+  return { error: '無效的盲測讀秒操作。' };
+}
+
+/* ============================================================
+ * 14. 海盜桶插劍（Pop-Up Pirate）— 12 洞、嚴格無偏 P(i) = w_i / Σw
+ * ============================================================ */
+function initPirate(eligible, weightMap) {
+  const turnOrder = cryptoShuffle(eligible.map((p) => p.id));
+  const slotCount = 12;
+  const targetLoser = weightedPickPlayers(eligible, weightMap, 1)[0];
+  const loserIdx = turnOrder.indexOf(targetLoser.id);
+
+  const candidateSteps = [];
+  for (let step = 1; step <= slotCount; step++) {
+    if ((step - 1) % turnOrder.length === loserIdx) {
+      candidateSteps.push(step);
+    }
+  }
+  const popStep = candidateSteps[cryptoInt(0, candidateSteps.length - 1)] || 1;
+
+  return {
+    pirate: {
+      turnOrder,
+      turnIndex: 0,
+      slotCount,
+      slots: Array.from({ length: slotCount }, (_, i) => ({
+        index: i,
+        stabbed: false,
+        stabbedBy: null,
+        color: null,
+        triggered: false
+      })),
+      popped: false,
+      lastLog: '🏴‍☠️ 12 洞海盜木桶！輪流挑一個洞插入你的彩色短劍，彈飛海盜者買單！'
+    },
+    _internal: {
+      popStep,
+      stabCount: 0
+    }
+  };
+}
+
+function actionPirate(room, actorId, action, payload) {
+  const gs = room.gameState;
+  const { pirate, _internal } = gs;
+  if (action !== 'stab') return { error: '無效的海盜桶操作。' };
+
+  const currentPid = pirate.turnOrder[pirate.turnIndex];
+  if (!canActForPlayer(room, actorId, currentPid)) {
+    const cur = room.players.find((p) => p.id === currentPid);
+    return { error: `現在輪到 ${cur?.name || '下一位'} 插劍！` };
+  }
+
+  const idx = Number(payload.slotIndex);
+  const slot = pirate.slots[idx];
+  if (!slot || slot.stabbed) return { error: '這個洞已經插過劍囉！' };
+
+  const player = room.players.find((p) => p.id === currentPid);
+  slot.stabbed = true;
+  slot.stabbedBy = currentPid;
+  slot.color = player.color;
+  _internal.stabCount += 1;
+
+  if (_internal.stabCount >= _internal.popStep) {
+    slot.triggered = true;
+    pirate.popped = true;
+    pirate.lastLog = `🚀 咻！！${player.name} 插進第 ${idx + 1} 號洞，買單海盜瞬間一飛沖天！`;
+    finalizeRound(
+      room,
+      currentPid,
+      `${player.name} 把短劍插進第 ${idx + 1} 號機關洞，買單海盜直接彈出！`
+    );
+    return { ok: true };
+  }
+
+  pirate.lastLog = `😮‍💨 ${player.name} 插進第 ${idx + 1} 號洞，安全過關！`;
+  pirate.turnIndex = (pirate.turnIndex + 1) % pirate.turnOrder.length;
+  return { ok: true };
 }
