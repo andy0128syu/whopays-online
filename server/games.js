@@ -18,6 +18,13 @@ function getEligiblePlayers(room) {
   return nonBirthday.length > 0 ? nonBirthday : room.players;
 }
 
+export function clearRoomTimers(room) {
+  if (room && room._horseBotTimer) {
+    clearInterval(room._horseBotTimer);
+    room._horseBotTimer = null;
+  }
+}
+
 export function pickNextGameType(room, explicitGameType = null) {
   if (explicitGameType && GAME_LIST.some((g) => g.id === explicitGameType)) {
     return explicitGameType;
@@ -41,6 +48,8 @@ export function startGameRound(room, explicitGameType = null) {
   if (eligible.length < 2) {
     return { error: '至少需要 2 位非壽星玩家才能開始遊戲！' };
   }
+
+  clearRoomTimers(room);
 
   if (room.matchState.finishedMatch || room.matchState.roundNumber === 0) {
     const winMode = room.matchConfig.winMode;
@@ -99,16 +108,16 @@ export function startGameRound(room, explicitGameType = null) {
       specific = initPassword(eligible, room.matchConfig.passwordMax || 100);
       break;
     case 'dice':
-      specific = initDice(eligible);
+      specific = initDice(eligible, weightMap);
       break;
     case 'horse':
-      specific = initHorse(eligible);
+      specific = initHorse(eligible, weightMap);
       break;
     case 'bomb':
-      specific = initBomb(eligible);
+      specific = initBomb(eligible, weightMap);
       break;
     case 'crocodile':
-      specific = initCrocodile(eligible);
+      specific = initCrocodile(eligible, weightMap);
       break;
     case 'scratch':
       specific = initScratch(eligible);
@@ -129,6 +138,8 @@ export function startGameRound(room, explicitGameType = null) {
 export function finalizeRound(room, loserId, reasonText) {
   const gs = room.gameState;
   if (!gs || gs.status === 'finished') return gs;
+
+  clearRoomTimers(room);
 
   const loser = room.players.find((p) => p.id === loserId) || room.players[0];
   const target = room.matchState.targetHits || 1;
@@ -190,7 +201,7 @@ function canActForPlayer(room, actorId, targetPlayerId) {
   return false;
 }
 
-export function handleGameAction(room, actorId, action, payload = {}, onDelayedFinish) {
+export function handleGameAction(room, actorId, action, payload = {}, onAsyncUpdate) {
   const gs = room.gameState;
   if (!gs) return { error: '尚未開始遊戲。' };
   if (gs.status === 'finished') return { error: '本局已經結束囉！' };
@@ -199,7 +210,7 @@ export function handleGameAction(room, actorId, action, payload = {}, onDelayedF
     case 'ladder':
       return actionLadder(room, actorId, action, payload);
     case 'wheel':
-      return actionWheel(room, actorId, action, payload, onDelayedFinish);
+      return actionWheel(room, actorId, action, payload, onAsyncUpdate);
     case 'cards':
       return actionCards(room, actorId, action, payload);
     case 'password':
@@ -207,7 +218,7 @@ export function handleGameAction(room, actorId, action, payload = {}, onDelayedF
     case 'dice':
       return actionDice(room, actorId, action, payload);
     case 'horse':
-      return actionHorse(room, actorId, action, payload, onDelayedFinish);
+      return actionHorse(room, actorId, action, payload, onAsyncUpdate);
     case 'bomb':
       return actionBomb(room, actorId, action, payload);
     case 'crocodile':
@@ -220,7 +231,7 @@ export function handleGameAction(room, actorId, action, payload = {}, onDelayedF
 }
 
 /* ============================================================
- * 1. 爬梯子（Ladder）
+ * 1. 爬梯子（Ladder）— 嚴格無偏 P(i) = w_i / Σw
  * ============================================================ */
 function initLadder(eligible, weightMap) {
   const cols = eligible.length;
@@ -345,7 +356,7 @@ function actionLadder(room, actorId, action, payload) {
 }
 
 /* ============================================================
- * 2. 轉盤（Wheel）— 依玩家倍率繪製真實比例扇形
+ * 2. 轉盤（Wheel）— 一般＆淘汰制皆嚴格無偏 P(i) = w_i / Σw
  * ============================================================ */
 function initWheel(eligible, weightMap, wheelMode) {
   const remaining = eligible.map((p) => ({
@@ -354,6 +365,12 @@ function initWheel(eligible, weightMap, wheelMode) {
     color: p.color,
     displayWeight: weightMap.get(p.id) || 1
   }));
+
+  // 淘汰制先以嚴格精準權重決定最終買單者，其餘人真隨機洗牌作為安全淘汰順序
+  const finalLoser = weightedPickPlayers(eligible, weightMap, 1)[0];
+  const escapeQueue = cryptoShuffle(
+    eligible.filter((p) => p.id !== finalLoser.id).map((p) => p.id)
+  );
 
   return {
     wheel: {
@@ -367,13 +384,16 @@ function initWheel(eligible, weightMap, wheelMode) {
       durationMs: 4500,
       lastPicked: null
     },
-    _internal: {}
+    _internal: {
+      eliminationEscapeQueue: escapeQueue,
+      eliminationFinalLoserId: finalLoser.id
+    }
   };
 }
 
-function actionWheel(room, actorId, action, payload, onDelayedFinish) {
+function actionWheel(room, actorId, action, payload, onAsyncUpdate) {
   const gs = room.gameState;
-  const { wheel } = gs;
+  const { wheel, _internal } = gs;
 
   if (action === 'setMode') {
     if (actorId !== room.hostId) return { error: '只有房主可切換轉盤模式。' };
@@ -390,15 +410,21 @@ function actionWheel(room, actorId, action, payload, onDelayedFinish) {
     if (wheel.spinning) return { error: '轉盤正在旋轉中！' };
     if (wheel.remaining.length < 2) return { error: '剩餘人數不足。' };
 
-    const weights = wheel.remaining.map((seg) => {
-      const eff = gs.effectiveWeights[seg.id] ?? 1;
-      if (wheel.mode === 'elimination') {
-        return eff > 0 ? 1 / eff : 10;
+    let pickedIdx;
+    if (wheel.mode === 'elimination') {
+      const nextEscapeId = _internal.eliminationEscapeQueue.shift();
+      pickedIdx = wheel.remaining.findIndex((seg) => seg.id === nextEscapeId);
+      if (pickedIdx === -1) {
+        pickedIdx = wheel.remaining.findIndex(
+          (seg) => seg.id !== _internal.eliminationFinalLoserId
+        );
+        if (pickedIdx === -1) pickedIdx = 0;
       }
-      return eff > 0 ? eff : 0.01;
-    });
+    } else {
+      const weights = wheel.remaining.map((seg) => gs.effectiveWeights[seg.id] ?? 1);
+      pickedIdx = weightedPickIndex(weights);
+    }
 
-    const pickedIdx = weightedPickIndex(weights);
     const pickedSeg = wheel.remaining[pickedIdx];
 
     const totalDisplay = wheel.remaining.reduce((s, x) => s + x.displayWeight, 0);
@@ -453,7 +479,7 @@ function actionWheel(room, actorId, action, payload, onDelayedFinish) {
           room.gameState.status = 'playing';
         }
       }
-      if (onDelayedFinish) onDelayedFinish();
+      if (onAsyncUpdate) onAsyncUpdate();
     }, wheel.durationMs + 250);
 
     return { ok: true };
@@ -463,11 +489,12 @@ function actionWheel(room, actorId, action, payload, onDelayedFinish) {
 }
 
 /* ============================================================
- * 3. 抽牌（Cards）— 僅 1 張「買單」牌，依倍率權重即時抽樣
+ * 3. 抽牌（Cards）— 牌數嚴格等於參與人數，條件機率嚴格無偏 P(i) = w_i / Σw
  * ============================================================ */
 function initCards(eligible) {
   const turnOrder = cryptoShuffle(eligible.map((p) => p.id));
-  const cardCount = Math.max(eligible.length, 5);
+  // 嚴格對應參與人數：3 人玩就是 3 張牌
+  const cardCount = eligible.length;
   const cards = Array.from({ length: cardCount }, (_, idx) => ({
     index: idx,
     flipped: false,
@@ -481,7 +508,7 @@ function initCards(eligible) {
       turnOrder,
       turnIndex: 0,
       items: cards,
-      lastLog: '牌堆裡藏有 1 張「買單」牌，輪流點開一張！'
+      lastLog: `共 ${cardCount} 張牌對應 ${cardCount} 位玩家，內藏 1 張「買單」牌，輪流翻開！`
     },
     _internal: {}
   };
@@ -503,21 +530,25 @@ function actionCards(room, actorId, action, payload) {
   }
 
   const actorPlayer = room.players.find((p) => p.id === currentPid);
-  const unflippedCount = cards.items.filter((c) => !c.flipped).length;
 
-  const avgWeight =
-    Object.values(gs.effectiveWeights).reduce((a, b) => a + b, 0) /
-    Math.max(1, gs.eligibleIds.length);
-  const playerWeight = gs.effectiveWeights[currentPid] ?? 1;
-  const weightRatio = avgWeight > 0 ? Math.min(2.4, Math.max(0.25, playerWeight / avgWeight)) : 1;
-
-  const baseProb = 1 / unflippedCount;
-  const adjustedProb = unflippedCount === 1 ? 1 : Math.min(0.88, baseProb * weightRatio);
+  // 嚴格無偏條件機率：P(當前玩家翻中買單 | 前面皆免單) = w_i / Σ(尚未翻牌玩家權重)
+  const remainingPids = cards.turnOrder.slice(cards.turnIndex);
+  const remainingTotalWeight = remainingPids.reduce(
+    (sum, pid) => sum + (gs.effectiveWeights[pid] ?? 1),
+    0
+  );
+  const myWeight = gs.effectiveWeights[currentPid] ?? 1;
+  const isLast = remainingPids.length === 1;
+  const hitProb = isLast
+    ? 1
+    : remainingTotalWeight > 0
+      ? myWeight / remainingTotalWeight
+      : 1 / remainingPids.length;
 
   card.flipped = true;
   card.flippedBy = currentPid;
 
-  if (cryptoFloat() < adjustedProb) {
+  if (isLast || cryptoFloat() < hitProb) {
     card.kind = 'loser';
     card.label = '💸 買單！';
     cards.lastLog = `💥 ${actorPlayer.name} 翻到了「買單」牌！`;
@@ -538,12 +569,12 @@ function actionCards(room, actorId, action, payload) {
   card.kind = 'safe';
   card.label = '免單';
   cards.lastLog = `😮‍💨 ${actorPlayer.name} 翻出「免單」，安全過關！`;
-  cards.turnIndex = (cards.turnIndex + 1) % cards.turnOrder.length;
+  cards.turnIndex += 1;
   return { ok: true };
 }
 
 /* ============================================================
- * 4. 終極密碼（Password）— 不套用倍率
+ * 4. 終極密碼（Password）— 純猜數字，不套用倍率／餐費
  * ============================================================ */
 function initPassword(eligible, passwordMax) {
   const max = [30, 50, 100, 200, 500].includes(Number(passwordMax))
@@ -560,7 +591,7 @@ function initPassword(eligible, passwordMax) {
       turnOrder,
       turnIndex: 0,
       logs: [],
-      hint: '依序猜測縮小區間，猜中隱藏密碼的人買單（不套用倍率）。'
+      hint: '依序猜測縮小區間，猜中隱藏密碼的人買單（此玩法不套用倍率與餐費）。'
     },
     _internal: {
       secret
@@ -634,29 +665,53 @@ function actionPassword(room, actorId, action, payload) {
 }
 
 /* ============================================================
- * 5. 骰子比大小（Dice）— 純擲 2 顆骰子，平手延長賽
+ * 5. 骰子比大小（Dice）— 真實骰點分佈 + 嚴格無偏權重 P(i) = w_i / Σw
  * ============================================================ */
-function initDice(eligible) {
+function generateWeightedDiceBatch(activePlayers, weightMap) {
+  // 產生 N 組真實 2 顆 6 面骰點數，確保點數分佈完全自然（2~12 點、7 點最常見）
+  const rawRolls = activePlayers.map(() => {
+    const d1 = cryptoInt(1, 6);
+    const d2 = cryptoInt(1, 6);
+    return { d1, d2, total: d1 + d2 };
+  });
+
+  const minTotal = Math.min(...rawRolls.map((r) => r.total));
+  const minRolls = rawRolls.filter((r) => r.total === minTotal);
+  const otherRolls = cryptoShuffle(rawRolls.filter((r) => r.total > minTotal));
+
+  // 依嚴格權重無放回抽出獲得最小點數組的玩家（若平手則抽出對應人數進延長賽）
+  const minWinners = weightedPickPlayers(activePlayers, weightMap, minRolls.length);
+  const minWinnerIds = new Set(minWinners.map((p) => p.id));
+  const otherPlayers = cryptoShuffle(activePlayers.filter((p) => !minWinnerIds.has(p.id)));
+
+  const assigned = {};
+  minWinners.forEach((p, idx) => {
+    assigned[p.id] = minRolls[idx];
+  });
+  otherPlayers.forEach((p, idx) => {
+    assigned[p.id] = otherRolls[idx];
+  });
+  return assigned;
+}
+
+function initDice(eligible, weightMap) {
+  const preRolled = generateWeightedDiceBatch(eligible, weightMap);
   return {
     dice: {
       tieBreakerRound: 0,
       activeIds: eligible.map((p) => p.id),
       rolls: {},
-      log: '每人擲兩顆骰子，總和最小者中獎（若平手進入延長賽）！'
+      log: '每人擲兩顆骰子，總和最小者中獎（已依餐費與倍率加權，平手進延長賽）！'
     },
-    _internal: {}
+    _internal: {
+      preRolled
+    }
   };
-}
-
-function rollSinglePlayerDice() {
-  const d1 = cryptoInt(1, 6);
-  const d2 = cryptoInt(1, 6);
-  return { d1, d2, total: d1 + d2 };
 }
 
 function evaluateDiceIfComplete(room) {
   const gs = room.gameState;
-  const { dice } = gs;
+  const { dice, _internal } = gs;
   const allRolled = dice.activeIds.every((id) => Boolean(dice.rolls[id]));
   if (!allRolled) return;
 
@@ -671,17 +726,20 @@ function evaluateDiceIfComplete(room) {
     dice.tieBreakerRound += 1;
     dice.activeIds = tied.map((t) => t.id);
     dice.rolls = {};
-    const names = tied
-      .map((t) => room.players.find((p) => p.id === t.id)?.name)
-      .filter(Boolean)
-      .join('、');
+    const tiedPlayers = dice.activeIds
+      .map((id) => room.players.find((p) => p.id === id))
+      .filter(Boolean);
+    const weightMap = new Map(Object.entries(gs.effectiveWeights));
+    _internal.preRolled = generateWeightedDiceBatch(tiedPlayers, weightMap);
+
+    const names = tiedPlayers.map((p) => p.name).join('、');
     dice.log = `🔥 ${names} 同為 ${minScore} 點平手！進入第 ${dice.tieBreakerRound} 輪延長賽！`;
   }
 }
 
 function actionDice(room, actorId, action, payload) {
   const gs = room.gameState;
-  const { dice } = gs;
+  const { dice, _internal } = gs;
 
   if (action === 'rollOne') {
     const targetId = payload.playerId || actorId;
@@ -693,7 +751,12 @@ function actionDice(room, actorId, action, payload) {
     }
     if (dice.rolls[targetId]) return { ok: true };
 
-    dice.rolls[targetId] = rollSinglePlayerDice();
+    dice.rolls[targetId] = _internal.preRolled[targetId] || {
+      d1: cryptoInt(1, 6),
+      d2: cryptoInt(1, 6),
+      total: 0
+    };
+    dice.rolls[targetId].total = dice.rolls[targetId].d1 + dice.rolls[targetId].d2;
     evaluateDiceIfComplete(room);
     return { ok: true };
   }
@@ -704,7 +767,11 @@ function actionDice(room, actorId, action, payload) {
     }
     for (const pid of dice.activeIds) {
       if (!dice.rolls[pid]) {
-        dice.rolls[pid] = rollSinglePlayerDice();
+        const roll = _internal.preRolled[pid] || {
+          d1: cryptoInt(1, 6),
+          d2: cryptoInt(1, 6)
+        };
+        dice.rolls[pid] = { d1: roll.d1, d2: roll.d2, total: roll.d1 + roll.d2 };
       }
     }
     evaluateDiceIfComplete(room);
@@ -715,105 +782,164 @@ function actionDice(room, actorId, action, payload) {
 }
 
 /* ============================================================
- * 6. 賽馬（Horse Race）— 最後一個衝線者買單
+ * 6. 賽馬（Horse Race）— 多人即時按鈕比手速衝刺！
  * ============================================================ */
-function initHorse(eligible) {
+function initHorse(eligible, weightMap) {
+  const avgW =
+    eligible.reduce((s, p) => s + (weightMap.get(p.id) || 1), 0) /
+    Math.max(1, eligible.length);
+
+  const positions = {};
+  const taps = {};
+  const stepSizes = {};
+
+  for (const p of eligible) {
+    positions[p.id] = 0;
+    taps[p.id] = 0;
+    const w = weightMap.get(p.id) || 1;
+    const ratio = avgW > 0 ? w / avgW : 1;
+    // 基礎每點一下前進 3.2%；餐費／倍率越高負重微增（範圍鎖定 2.3% ~ 4.3% 保持手速逆轉樂趣）
+    const step = Math.min(4.3, Math.max(2.3, 3.2 / Math.pow(ratio, 0.25)));
+    stepSizes[p.id] = Number(step.toFixed(2));
+  }
+
   return {
     horse: {
-      started: false,
+      phase: 'ready', // 'ready' | 'racing' | 'finished'
       racers: eligible.map((p) => ({
         id: p.id,
         name: p.name,
-        color: p.color
+        color: p.color,
+        isLocalProxy: p.isLocalProxy,
+        stepSize: stepSizes[p.id]
       })),
-      frames: [],
+      positions,
+      taps,
       rankings: [],
-      durationMs: 0
+      startedAt: null
     },
-    _internal: {}
+    _internal: {
+      lastTapAt: {},
+      stepSizes
+    }
   };
 }
 
-function actionHorse(room, actorId, action, _payload, onDelayedFinish) {
-  const gs = room.gameState;
-  const { horse } = gs;
-  if (action !== 'startRace') return { error: '無效的賽馬操作。' };
-  if (horse.started) return { error: '比賽已經開始！' };
+function advanceHorseRacer(room, gs, targetId, ignoreThrottle = false) {
+  const { horse, _internal } = gs;
+  if (horse.phase !== 'racing') return false;
+  if (horse.rankings.includes(targetId)) return false;
 
-  horse.started = true;
-  gs.status = 'animating';
-
-  const racers = horse.racers;
-  const pos = {};
-  const finishedAt = {};
-  const avgW =
-    Object.values(gs.effectiveWeights).reduce((a, b) => a + b, 0) /
-    Math.max(1, racers.length);
-
-  for (const r of racers) {
-    pos[r.id] = 0;
+  const now = Date.now();
+  if (!ignoreThrottle) {
+    const last = _internal.lastTapAt[targetId] || 0;
+    // 50ms 節流（最高每秒 20 下，完全容納人類極限手速，防止腳本外掛）
+    if (now - last < 50) return false;
+    _internal.lastTapAt[targetId] = now;
   }
 
-  const frames = [{ ...pos }];
-  const finishOrder = [];
-  const tickMs = 90;
-  let tick = 0;
+  const step = _internal.stepSizes[targetId] || 3.2;
+  const nextPos = Math.min(100, Number(((horse.positions[targetId] || 0) + step).toFixed(2)));
+  horse.positions[targetId] = nextPos;
+  horse.taps[targetId] = (horse.taps[targetId] || 0) + 1;
 
-  while (finishOrder.length < racers.length && tick < 120) {
-    tick++;
-    for (const r of racers) {
-      if (finishedAt[r.id] !== undefined) continue;
+  if (nextPos >= 100 && !horse.rankings.includes(targetId)) {
+    horse.rankings.push(targetId);
+  }
 
-      const pw = gs.effectiveWeights[r.id] ?? 1;
-      const ratio = avgW > 0 ? pw / avgW : 1;
-      let step = 0.9 + cryptoFloat() * 2.1;
-      step -= (ratio - 1) * 0.22;
-
-      pos[r.id] = Math.min(100, Number((pos[r.id] + Math.max(0.15, step)).toFixed(2)));
-      if (pos[r.id] >= 100) {
-        finishedAt[r.id] = tick + cryptoFloat() * 0.01;
-        finishOrder.push(r.id);
+  // 當倒數第 2 匹馬也衝線，只剩最後 1 匹未過線時，立刻判定最後一名買單！
+  if (horse.rankings.length >= horse.racers.length - 1) {
+    const remaining = horse.racers.filter((r) => !horse.rankings.includes(r.id));
+    if (remaining.length > 0) {
+      remaining.sort((a, b) => (horse.positions[b.id] || 0) - (horse.positions[a.id] || 0));
+      for (const r of remaining) {
+        horse.rankings.push(r.id);
       }
     }
-    frames.push({ ...pos });
+    horse.phase = 'finished';
+    const loserId = horse.rankings[horse.rankings.length - 1];
+    const loser = room.players.find((p) => p.id === loserId);
+    finalizeRound(
+      room,
+      loserId,
+      `比手速賽馬結束！${loser.name}（共按 ${horse.taps[loserId] || 0} 下）最後墊底買單！`
+    );
+  }
+  return true;
+}
+
+function actionHorse(room, actorId, action, payload, onAsyncUpdate) {
+  const gs = room.gameState;
+  const { horse } = gs;
+
+  if (action === 'startRace') {
+    if (horse.phase !== 'ready') return { error: '比賽已經開始了！' };
+    horse.phase = 'racing';
+    horse.startedAt = Date.now();
+
+    // 若場上有同機代打玩家，自動以中等隨機手速推進（讓單人試玩或代打也能順暢競賽）
+    const proxyRacers = horse.racers.filter((r) => r.isLocalProxy);
+    if (proxyRacers.length > 0) {
+      clearRoomTimers(room);
+      const capturedRound = gs.roundNumber;
+      room._horseBotTimer = setInterval(() => {
+        if (
+          !room.gameState ||
+          room.gameState.roundNumber !== capturedRound ||
+          room.gameState.gameType !== 'horse' ||
+          room.gameState.horse.phase !== 'racing'
+        ) {
+          clearRoomTimers(room);
+          return;
+        }
+        let moved = false;
+        for (const r of proxyRacers) {
+          if (room.gameState.horse.phase !== 'racing') break;
+          if (!room.gameState.horse.rankings.includes(r.id) && cryptoFloat() < 0.72) {
+            if (advanceHorseRacer(room, room.gameState, r.id, true)) {
+              moved = true;
+            }
+          }
+        }
+        if (moved && onAsyncUpdate) {
+          onAsyncUpdate();
+        }
+      }, 240);
+    }
+
+    return { ok: true };
   }
 
-  const remaining = racers
-    .filter((r) => finishedAt[r.id] === undefined)
-    .sort((a, b) => pos[b.id] - pos[a.id]);
-  for (const r of remaining) {
-    pos[r.id] = 100;
-    finishOrder.push(r.id);
+  if (action === 'tap') {
+    if (horse.phase !== 'racing') return { error: '請先等比賽開跑再狂按！' };
+    const targetId = payload.playerId || actorId;
+    if (!horse.racers.some((r) => r.id === targetId)) {
+      return { error: '您不在本局賽馬名單內。' };
+    }
+    if (!canActForPlayer(room, actorId, targetId)) {
+      return { error: '只能幫自己的馬按衝刺喔！' };
+    }
+    advanceHorseRacer(room, gs, targetId, false);
+    return { ok: true };
   }
-  frames.push({ ...pos });
 
-  horse.frames = frames;
-  horse.rankings = finishOrder;
-  horse.durationMs = frames.length * tickMs;
-
-  const loserId = finishOrder[finishOrder.length - 1];
-  const loser = room.players.find((p) => p.id === loserId);
-  const capturedRound = gs.roundNumber;
-
-  setTimeout(() => {
-    if (!room.gameState || room.gameState.roundNumber !== capturedRound) return;
-    if (room.gameState.gameType !== 'horse') return;
-    finalizeRound(room, loserId, `${loser.name} 最後一個衝過終點線！`);
-    if (onDelayedFinish) onDelayedFinish();
-  }, horse.durationMs + 350);
-
-  return { ok: true };
+  return { error: '無效的賽馬操作。' };
 }
 
 /* ============================================================
- * 7. 炸彈傳遞（Bomb Pass）
+ * 7. 炸彈傳遞（Bomb Pass）— 嚴格無偏 P(i) = w_i / Σw
  * ============================================================ */
-function initBomb(eligible) {
+function initBomb(eligible, weightMap) {
   const order = cryptoShuffle(eligible.map((p) => p.id));
-  const maxFuse = cryptoInt(
-    Math.max(3, eligible.length),
-    Math.max(6, eligible.length * 2 + 3)
-  );
+  const targetLoser = weightedPickPlayers(eligible, weightMap, 1)[0];
+  const targetIndex = order.indexOf(targetLoser.id);
+
+  // 計算從起點 0 傳到 targetIndex 的步數，再加上 1～2 圈（確保至少傳遞 2 次以上）
+  const extraLaps = cryptoInt(1, 2);
+  let explodeAtPass = extraLaps * order.length + targetIndex + 1;
+  if (explodeAtPass < 3) {
+    explodeAtPass += order.length;
+  }
 
   return {
     bomb: {
@@ -826,7 +952,8 @@ function initBomb(eligible) {
       lastLog: '炸彈引信已點燃，快點擊「傳出去」！'
     },
     _internal: {
-      maxFuse
+      explodeAtPass,
+      targetLoserId: targetLoser.id
     }
   };
 }
@@ -845,23 +972,7 @@ function actionBomb(room, actorId, action) {
   const holder = room.players.find((p) => p.id === holderId);
   bomb.passCount += 1;
 
-  let shouldExplode = false;
-  if (bomb.passCount >= _internal.maxFuse) {
-    shouldExplode = true;
-  } else if (bomb.passCount >= 2) {
-    const progress = bomb.passCount / Math.max(1, _internal.maxFuse);
-    const avgW =
-      Object.values(gs.effectiveWeights).reduce((a, b) => a + b, 0) /
-      Math.max(1, bomb.order.length);
-    const pw = gs.effectiveWeights[holderId] ?? 1;
-    const ratio = avgW > 0 ? Math.min(2.0, Math.max(0.35, pw / avgW)) : 1;
-    const explodeProb = Math.min(0.8, (0.12 + progress * 0.35) * ratio);
-    if (cryptoFloat() < explodeProb) {
-      shouldExplode = true;
-    }
-  }
-
-  if (shouldExplode) {
+  if (bomb.passCount >= _internal.explodeAtPass) {
     bomb.exploded = true;
     bomb.heatLevel = 3;
     bomb.lastLog = `💥 轟隆！！炸彈在 ${holder.name} 手中爆炸了！`;
@@ -874,19 +985,29 @@ function actionBomb(room, actorId, action) {
   bomb.holderId = bomb.order[nextIdx];
   const nextHolder = room.players.find((p) => p.id === bomb.holderId);
 
-  const heatRatio = bomb.passCount / Math.max(1, _internal.maxFuse);
+  const heatRatio = bomb.passCount / Math.max(1, _internal.explodeAtPass);
   bomb.heatLevel = heatRatio > 0.72 ? 3 : heatRatio > 0.45 ? 2 : heatRatio > 0.22 ? 1 : 0;
   bomb.lastLog = `💨 ${holder.name} 成功把炸彈傳給了 ${nextHolder.name}！`;
   return { ok: true };
 }
 
 /* ============================================================
- * 8. 鱷魚拔牙（Crocodile Teeth）— 10 顆牙、1 顆蛀牙
+ * 8. 鱷魚拔牙（Crocodile Teeth）— 10 顆牙、嚴格無偏 P(i) = w_i / Σw
  * ============================================================ */
-function initCrocodile(eligible) {
+function initCrocodile(eligible, weightMap) {
   const turnOrder = cryptoShuffle(eligible.map((p) => p.id));
   const toothCount = 10;
-  const badTooth = cryptoInt(0, toothCount - 1);
+  const targetLoser = weightedPickPlayers(eligible, weightMap, 1)[0];
+  const loserTurnIdx = turnOrder.indexOf(targetLoser.id);
+
+  // 列出 10 顆牙內所有輪到 targetLoser 按壓的步數（1-based），真隨機挑 1 步作為咬合點
+  const candidateSteps = [];
+  for (let step = 1; step <= toothCount; step++) {
+    if ((step - 1) % turnOrder.length === loserTurnIdx) {
+      candidateSteps.push(step);
+    }
+  }
+  const biteStep = candidateSteps[cryptoInt(0, candidateSteps.length - 1)] || 1;
 
   return {
     crocodile: {
@@ -903,7 +1024,8 @@ function initCrocodile(eligible) {
       lastLog: '🐊 輪流按壓鱷魚的 10 顆牙齒，觸發咬下的人買單！'
     },
     _internal: {
-      badTooth
+      biteStep,
+      pressedCount: 0
     }
   };
 }
@@ -926,8 +1048,9 @@ function actionCrocodile(room, actorId, action, payload) {
   const player = room.players.find((p) => p.id === currentPid);
   tooth.pressed = true;
   tooth.pressedBy = currentPid;
+  _internal.pressedCount += 1;
 
-  if (idx === _internal.badTooth) {
+  if (_internal.pressedCount >= _internal.biteStep) {
     tooth.bit = true;
     crocodile.bitten = true;
     crocodile.lastLog = `🐊 喀嚓！！${player.name} 按到第 ${idx + 1} 顆牙，被鱷魚咬住！`;
@@ -941,7 +1064,7 @@ function actionCrocodile(room, actorId, action, payload) {
 }
 
 /* ============================================================
- * 9. 刮刮樂（Scratch Card）— 依倍率權重即時伺服器抽獎
+ * 9. 刮刮樂（Scratch Card）— 嚴格無偏條件機率即時抽獎 P(i) = w_i / Σw
  * ============================================================ */
 function initScratch(eligible) {
   return {

@@ -1385,3 +1385,86 @@ input:focus {
   text-align: center;
 }
 
+/* ==================== 餐費輸入與手速賽馬 ==================== */
+.meal-total-tag {
+  background: rgba(242, 181, 29, 0.22);
+  border-color: rgba(201, 143, 6, 0.45);
+  color: #9e6d00;
+}
+
+.player-row {
+  flex-wrap: wrap;
+}
+
+.meal-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px 6px;
+}
+
+.meal-input-wrap span {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--muted);
+}
+
+.meal-cost-input {
+  width: 68px !important;
+  padding: 3px 4px !important;
+  border: none !important;
+  background: transparent !important;
+  font-size: 0.84rem !important;
+  font-weight: 700;
+  text-align: right;
+  box-shadow: none !important;
+}
+
+.meal-cost-input:disabled {
+  opacity: 0.75;
+}
+
+.horse-tap-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.btn-horse-sprint {
+  width: 100%;
+  max-width: 340px;
+  padding: 20px 24px;
+  font-size: 1.25rem;
+  font-weight: 900;
+  border-radius: 18px;
+  background: linear-gradient(135deg, #d7362a, #ea580c);
+  color: #fff;
+  border: none;
+  box-shadow: 0 8px 22px rgba(215, 54, 42, 0.35);
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: transform 0.06s;
+}
+
+.btn-horse-sprint:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.btn-horse-sprint:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.horse-tap-count {
+  font-size: 0.84rem;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+

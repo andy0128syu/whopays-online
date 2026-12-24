@@ -83,8 +83,8 @@
         <div class="feature-item">
           <span class="feature-icon">⚖️</span>
           <div>
-            <strong>自由調整倍率與壽星保護</strong>
-            <p>支援壽星 0% 與 0.5×～5× 多段倍率，即時試算每人單局中獎百分比。</p>
+            <strong>餐費金額 × 倍率精準權重</strong>
+            <p>輸入每人餐費與壽星／倍率設定，系統即時精準計算每人的單局中獎機率。</p>
           </div>
         </div>
         <div class="feature-item">
@@ -174,12 +174,17 @@
         </div>
       </section>
 
-      <!-- 玩家與倍率設定卡片 -->
+      <!-- 玩家、餐費與倍率設定卡片 -->
       <section class="card">
         <div class="section-head">
-          <h3>👥 在場玩家與倍率 <span id="playerCountTag" class="count-tag">0 / 10 人</span></h3>
+          <h3>
+            👥 在場玩家、餐費與倍率
+            <span id="playerCountTag" class="count-tag">0 / 10 人</span>
+            <span id="totalMealTag" class="count-tag meal-total-tag hidden">總餐費 $0</span>
+          </h3>
           <div class="inline-btns host-only">
             <button id="btnSampleFriends" class="btn btn-xs btn-gold">+ 範例朋友</button>
+            <button id="btnResetMealCosts" class="btn btn-xs btn-outline">清空餐費</button>
             <button id="btnResetMultipliers" class="btn btn-xs btn-outline">倍率全部 1×</button>
             <button id="btnShufflePlayers" class="btn btn-xs btn-outline">打亂順序</button>
           </div>
@@ -192,7 +197,7 @@
           <button type="submit" class="btn btn-sm btn-primary">加入</button>
         </form>
         <p class="muted tiny">
-          提示：朋友用手機掃碼即可親自操作；沒帶手機者可由房主加入「代打名單」一起同樂。調到最低為「🎂 壽星 0%」，最高可調至 5×。
+          提示：輸入每人「餐費」後，將依「餐費 × 倍率」精準計算中獎機率（壽星 0% 永遠免單；部分人未填餐費時暫以已填者均價計算）。玩家本人也能在自己手機修改自己的餐費！
         </p>
       </section>
 

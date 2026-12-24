@@ -1,13 +1,13 @@
 import { randomBytes } from 'node:crypto';
-import { cryptoInt, cryptoShuffle } from './randomEngine.js';
+import { cryptoInt, cryptoShuffle, computeEffectiveWeights } from './randomEngine.js';
 
 export const GAME_LIST = [
   { id: 'ladder', name: '爬梯子', icon: '🪜', desc: '點擊上方名字沿梯子往下走，走到「買單」出口者中獎。' },
-  { id: 'wheel', name: '轉盤', icon: '🎡', desc: '扇形大小依倍率分配，支援一般決勝與淘汰制！' },
-  { id: 'cards', name: '抽牌', icon: '🃏', desc: '牌堆藏有 1 張「買單」牌，輪流翻開，抽中者中獎！' },
+  { id: 'wheel', name: '轉盤', icon: '🎡', desc: '扇形大小依餐費與倍率分配，支援一般決勝與淘汰制！' },
+  { id: 'cards', name: '抽牌', icon: '🃏', desc: '牌數對應參與人數，內藏 1 張「買單」牌，輪流翻開！' },
   { id: 'password', name: '終極密碼', icon: '🔢', desc: '依序猜測縮小範圍，猜中隱藏數字者中獎（不套用倍率）。' },
-  { id: 'dice', name: '骰子比大小', icon: '🎲', desc: '每人擲兩顆骰子，總和最小者中獎（平手進入延長賽）！' },
-  { id: 'horse', name: '賽馬', icon: '🏇', desc: '每人一匹對應色標賽馬，最後一個衝過終點線者買單！' },
+  { id: 'dice', name: '骰子比大小', icon: '🎲', desc: '每人擲兩顆骰子，總和最小者中獎（依餐費與倍率加權，平手延長賽）！' },
+  { id: 'horse', name: '賽馬', icon: '🏇', desc: '按鈕比手速狂點衝刺！最後一個衝過終點線的人買單！' },
   { id: 'bomb', name: '炸彈傳遞', icon: '💣', desc: '引信長度未知，依序傳遞，在手中引爆者中獎！' },
   { id: 'crocodile', name: '鱷魚拔牙', icon: '🐊', desc: '共 10 顆牙齒，輪流按壓，觸發鱷魚咬下者買單！' },
   { id: 'scratch', name: '刮刮樂', icon: '🎫', desc: '每人一張刮刮卡，刮開銀漆出現「買單」者中獎！' }
@@ -55,6 +55,12 @@ function pickUnusedColor(players) {
   return PLAYER_COLORS[players.length % PLAYER_COLORS.length];
 }
 
+export function sanitizeMealCost(raw) {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(999999, n);
+}
+
 export function createRoom({ hostName, socketId }) {
   const code = generateRoomCode();
   const hostPlayer = {
@@ -63,6 +69,7 @@ export function createRoom({ hostName, socketId }) {
     name: sanitizeName(hostName) || '房主',
     color: PLAYER_COLORS[0],
     multiplier: 1,
+    mealCost: 0,
     isHost: true,
     isLocalProxy: false,
     connected: true,
@@ -76,10 +83,10 @@ export function createRoom({ hostName, socketId }) {
     hostId: hostPlayer.id,
     players: [hostPlayer],
     matchConfig: {
-      winMode: 'single', // 'single' | 'first2' | 'first3'
-      gameSwitchMode: 'fixed', // 'fixed' | 'random' | 'sequential'
+      winMode: 'single',
+      gameSwitchMode: 'fixed',
       selectedGame: 'ladder',
-      wheelMode: 'normal', // 'normal' | 'elimination'
+      wheelMode: 'normal',
       passwordMax: 100
     },
     matchState: {
@@ -145,6 +152,7 @@ export function joinRoom(code, { name, socketId, token }) {
     name: finalName,
     color: pickUnusedColor(room.players),
     multiplier: 1,
+    mealCost: 0,
     isHost: false,
     isLocalProxy: false,
     connected: true,
@@ -181,6 +189,7 @@ export function addLocalProxyPlayers(room, rawNames) {
       name: finalName,
       color: pickUnusedColor(room.players),
       multiplier: 1,
+      mealCost: 0,
       isHost: false,
       isLocalProxy: true,
       connected: true,
@@ -244,6 +253,20 @@ export function updateMultiplier(room, playerId, deltaOrValue, isExact = false) 
   room.updatedAt = Date.now();
 }
 
+export function updateMealCost(room, playerId, rawCost) {
+  const player = room.players.find((p) => p.id === playerId);
+  if (!player) return;
+  player.mealCost = sanitizeMealCost(rawCost);
+  room.updatedAt = Date.now();
+}
+
+export function resetAllMealCosts(room) {
+  for (const p of room.players) {
+    p.mealCost = 0;
+  }
+  room.updatedAt = Date.now();
+}
+
 export function resetAllMultipliers(room) {
   for (const p of room.players) {
     p.multiplier = 1;
@@ -284,29 +307,36 @@ export function clearHistory(room) {
 }
 
 /**
- * 計算介面顯示用的單局中獎百分比（個人倍率 / 全員總倍率）
+ * 計算介面顯示用的單局中獎百分比（嚴格與伺服器有效權重完全一致，含餐費與倍率）
  */
 export function computeDisplayedProbabilities(players) {
-  const total = players.reduce((s, p) => s + (p.multiplier > 0 ? p.multiplier : 0), 0);
+  const weightMap = computeEffectiveWeights(players);
+  const total = [...weightMap.values()].reduce((s, w) => s + w, 0);
   const probs = {};
   for (const p of players) {
-    if (p.multiplier <= 0 || total <= 0) probs[p.id] = 0;
-    else probs[p.id] = Math.round((p.multiplier / total) * 100);
+    const w = weightMap.get(p.id) || 0;
+    if (w <= 0 || total <= 0) probs[p.id] = 0;
+    else probs[p.id] = Number(((w / total) * 100).toFixed(1));
   }
   return probs;
 }
 
 export function serializeRoomForClient(room, sanitizeGameFn) {
   const displayedProbs = computeDisplayedProbabilities(room.players);
+  const totalMealCost = room.players.reduce((s, p) => s + (p.mealCost || 0), 0);
+  const hasAnyMealCost = room.players.some((p) => p.multiplier > 0 && (p.mealCost || 0) > 0);
 
   return {
     code: room.code,
     hostId: room.hostId,
+    totalMealCost,
+    hasAnyMealCost,
     players: room.players.map((p) => ({
       id: p.id,
       name: p.name,
       color: p.color,
       multiplier: p.multiplier,
+      mealCost: p.mealCost || 0,
       displayedProb: displayedProbs[p.id] ?? 0,
       isHost: p.isHost,
       isLocalProxy: p.isLocalProxy,

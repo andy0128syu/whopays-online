@@ -82,13 +82,35 @@ export function weightedPickPlayers(players, weightMap, count = 1) {
 }
 
 /**
- * 依玩家設定的倍率計算有效權重（壽星 0× 不參與買單）
+ * 計算每位玩家的最終有效權重（結合「餐費」與「倍率」，壽星 0× 永遠為 0）
+ *
+ * 規則：
+ * 1. 壽星（multiplier === 0）：權重嚴格為 0（0% 不會買單）。
+ * 2. 若全場無人填寫餐費（非壽星皆為 0）：純以倍率為權重。
+ * 3. 若有填寫餐費：
+ *    - 已填餐費的非壽星玩家：權重 = 餐費 × 倍率。
+ *    - 尚未填餐費的非壽星玩家：暫以「已填者平均餐費」× 倍率計算，避免未填變成 0% 逃單。
  */
 export function computeEffectiveWeights(players) {
   const map = new Map();
+  const nonBirthday = players.filter((p) => p.multiplier > 0);
+  const pricedPlayers = nonBirthday.filter((p) => (p.mealCost || 0) > 0);
+  const hasAnyMealCost = pricedPlayers.length > 0;
+  const avgMealCost = hasAnyMealCost
+    ? pricedPlayers.reduce((sum, p) => sum + p.mealCost, 0) / pricedPlayers.length
+    : 1;
+
   for (const p of players) {
-    map.set(p.id, p.multiplier > 0 ? p.multiplier : 0);
+    if (p.multiplier <= 0) {
+      map.set(p.id, 0);
+      continue;
+    }
+    const baseCost = hasAnyMealCost
+      ? (p.mealCost > 0 ? p.mealCost : avgMealCost)
+      : 1;
+    map.set(p.id, Number((baseCost * p.multiplier).toFixed(4)));
   }
+
   const sum = [...map.values()].reduce((a, b) => a + b, 0);
   if (sum <= 0) {
     for (const p of players) {

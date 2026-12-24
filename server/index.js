@@ -14,6 +14,8 @@ import {
   removePlayer,
   handleDisconnect,
   updateMultiplier,
+  updateMealCost,
+  resetAllMealCosts,
   resetAllMultipliers,
   shufflePlayersOrder,
   clearProxyPlayers,
@@ -25,7 +27,8 @@ import {
 import {
   startGameRound,
   handleGameAction,
-  sanitizeGameState
+  sanitizeGameState,
+  clearRoomTimers
 } from './games.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -196,6 +199,29 @@ export function createAppServer() {
       ack?.({ ok: true });
     });
 
+    socket.on('room:updateMealCost', ({ playerId, mealCost } = {}, ack) => {
+      const ctx = getSocketContext(socket);
+      if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
+      const targetId = playerId || ctx.player.id;
+      if (ctx.player.id !== ctx.room.hostId && ctx.player.id !== targetId) {
+        return ack?.({ ok: false, error: '只能修改自己的餐費（或由房主統一修改）。' });
+      }
+      updateMealCost(ctx.room, targetId, mealCost);
+      broadcastRoom(ctx.room);
+      ack?.({ ok: true });
+    });
+
+    socket.on('room:resetMealCosts', (_payload, ack) => {
+      const ctx = getSocketContext(socket);
+      if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
+      if (ctx.player.id !== ctx.room.hostId) {
+        return ack?.({ ok: false, error: '只有房主可以清空餐費。' });
+      }
+      resetAllMealCosts(ctx.room);
+      broadcastRoom(ctx.room);
+      ack?.({ ok: true });
+    });
+
     socket.on('room:resetMultipliers', (_payload, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
@@ -271,6 +297,7 @@ export function createAppServer() {
       if (ctx.player.id !== ctx.room.hostId) {
         return ack?.({ ok: false, error: '只有房主可以重新開戰。' });
       }
+      clearRoomTimers(ctx.room);
       resetMatchProgress(ctx.room);
       broadcastRoom(ctx.room);
       ack?.({ ok: true });

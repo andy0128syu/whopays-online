@@ -199,65 +199,114 @@ function renderAll() {
     btn.disabled = !isHost;
   });
 
-  // 玩家與倍率列表（直接顯示真實倍率與單局中獎百分比）
+  // 玩家、餐費與倍率列表（直接顯示真實餐費、倍率與單局中獎百分比）
   document.getElementById('playerCountTag').textContent = `${roomState.players.length} / 10 人`;
-  const playerListEl = document.getElementById('playerList');
-  playerListEl.innerHTML = roomState.players
-    .map((p) => {
-      const probText = `${p.displayedProb}%`;
-      const statusHtml = p.isLocalProxy
-        ? '<span class="status-tag">代打</span>'
-        : p.connected
-          ? '<span class="status-tag online">● 在線</span>'
-          : '<span class="status-tag">離線</span>';
-      return `
-        <div class="player-row">
-          <div class="player-info">
-            <span class="color-dot" style="background:${p.color}"></span>
-            <span class="player-name">${escapeHtml(p.name)}</span>
-            ${p.isHost ? '<span class="status-tag host">👑 房主</span>' : ''}
-            ${p.id === myPlayerId ? '<span class="status-tag">我</span>' : ''}
-            ${statusHtml}
-          </div>
-          <div class="player-controls">
-            ${
-              isHost
-                ? `<button class="mult-btn" data-mpid="${p.id}" data-delta="-1" ${p.multiplier === 0 ? 'disabled' : ''}>−</button>`
-                : ''
-            }
-            <span class="mult-label">${formatMultiplier(p.multiplier)}</span>
-            ${
-              isHost
-                ? `<button class="mult-btn" data-mpid="${p.id}" data-delta="1" ${p.multiplier === 5 ? 'disabled' : ''}>+</button>`
-                : ''
-            }
-            <span class="prob-label" title="單局中獎機率">${probText}</span>
-            ${
-              isHost && roomState.players.length > 1 && p.id !== myPlayerId
-                ? `<button class="remove-btn" data-rpid="${p.id}" title="移除玩家">×</button>`
-                : ''
-            }
-          </div>
-        </div>
-      `;
-    })
-    .join('');
+  const totalMealTag = document.getElementById('totalMealTag');
+  if (totalMealTag) {
+    if (roomState.totalMealCost > 0) {
+      totalMealTag.textContent = `總餐費 $${roomState.totalMealCost.toLocaleString()}`;
+      totalMealTag.classList.remove('hidden');
+    } else {
+      totalMealTag.classList.add('hidden');
+    }
+  }
 
-  playerListEl.querySelectorAll('.mult-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      sound.click();
-      socket.emit('room:updateMultiplier', {
-        playerId: btn.dataset.mpid,
-        delta: Number(btn.dataset.delta)
+  // 若使用者正在輸入餐費，避免重繪整個列表打斷輸入游標
+  const isEditingMeal =
+    document.activeElement &&
+    document.activeElement.classList &&
+    document.activeElement.classList.contains('meal-cost-input');
+
+  const playerListEl = document.getElementById('playerList');
+  if (!isEditingMeal) {
+    playerListEl.innerHTML = roomState.players
+      .map((p) => {
+        const probText = `${p.displayedProb}%`;
+        const canEditMeal = isHost || p.id === myPlayerId;
+        const mealPlaceholder =
+          roomState.hasAnyMealCost && p.multiplier > 0 && !p.mealCost ? '均價' : '餐費';
+        const statusHtml = p.isLocalProxy
+          ? '<span class="status-tag">代打</span>'
+          : p.connected
+            ? '<span class="status-tag online">● 在線</span>'
+            : '<span class="status-tag">離線</span>';
+        return `
+          <div class="player-row">
+            <div class="player-info">
+              <span class="color-dot" style="background:${p.color}"></span>
+              <span class="player-name">${escapeHtml(p.name)}</span>
+              ${p.isHost ? '<span class="status-tag host">👑 房主</span>' : ''}
+              ${p.id === myPlayerId ? '<span class="status-tag">我</span>' : ''}
+              ${statusHtml}
+            </div>
+            <div class="player-controls">
+              <div class="meal-input-wrap" title="輸入個人餐費，影響中獎機率">
+                <span>$</span>
+                <input
+                  type="number"
+                  class="meal-cost-input"
+                  data-cpid="${p.id}"
+                  min="0"
+                  max="999999"
+                  step="10"
+                  placeholder="${mealPlaceholder}"
+                  value="${p.mealCost > 0 ? p.mealCost : ''}"
+                  ${canEditMeal ? '' : 'disabled'}
+                />
+              </div>
+              ${
+                isHost
+                  ? `<button class="mult-btn" data-mpid="${p.id}" data-delta="-1" ${p.multiplier === 0 ? 'disabled' : ''}>−</button>`
+                  : ''
+              }
+              <span class="mult-label">${formatMultiplier(p.multiplier)}</span>
+              ${
+                isHost
+                  ? `<button class="mult-btn" data-mpid="${p.id}" data-delta="1" ${p.multiplier === 5 ? 'disabled' : ''}>+</button>`
+                  : ''
+              }
+              <span class="prob-label" title="單局中獎機率">${probText}</span>
+              ${
+                isHost && roomState.players.length > 1 && p.id !== myPlayerId
+                  ? `<button class="remove-btn" data-rpid="${p.id}" title="移除玩家">×</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    playerListEl.querySelectorAll('.meal-cost-input').forEach((input) => {
+      const commitMeal = () => {
+        const val = input.value === '' ? 0 : Math.max(0, Math.floor(Number(input.value) || 0));
+        socket.emit('room:updateMealCost', { playerId: input.dataset.cpid, mealCost: val });
+      };
+      input.addEventListener('change', commitMeal);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          input.blur();
+        }
       });
     });
-  });
 
-  playerListEl.querySelectorAll('.remove-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      socket.emit('room:removePlayer', { playerId: btn.dataset.rpid });
+    playerListEl.querySelectorAll('.mult-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sound.click();
+        socket.emit('room:updateMultiplier', {
+          playerId: btn.dataset.mpid,
+          delta: Number(btn.dataset.delta)
+        });
+      });
     });
-  });
+
+    playerListEl.querySelectorAll('.remove-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        socket.emit('room:removePlayer', { playerId: btn.dataset.rpid });
+      });
+    });
+  }
 
   // 統計長條圖
   const statsEl = document.getElementById('statsChart');
@@ -444,6 +493,11 @@ document.getElementById('btnSampleFriends').addEventListener('click', () => {
   socket.emit('room:addProxies', { names: '阿華,佳佳,志豪,雅婷' }, (res) => {
     if (res && !res.ok) showToast(res.error, true);
   });
+});
+
+document.getElementById('btnResetMealCosts').addEventListener('click', () => {
+  sound.click();
+  socket.emit('room:resetMealCosts', {});
 });
 
 document.getElementById('btnResetMultipliers').addEventListener('click', () => {
