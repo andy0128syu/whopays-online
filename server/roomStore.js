@@ -97,6 +97,7 @@ export function createRoom({ hostName, socketId }) {
     players: [hostPlayer],
     matchConfig: {
       winMode: 'single',
+      payMode: 'all',
       gameSwitchMode: 'fixed',
       selectedGame: 'ladder',
       wheelMode: 'normal',
@@ -144,6 +145,18 @@ export function joinRoom(code, { name, socketId, token }) {
   }
 
   if (!isRoundActive(room)) purgeLeavingPlayers(room);
+
+  // 代打名單上的本人用自己的手機加入時，直接接手原本的座位、餐費與倍率
+  const joinName = sanitizeName(name);
+  const proxySeat = room.players.find((p) => p.isLocalProxy && p.name === joinName);
+  if (proxySeat && !isRoundActive(room)) {
+    proxySeat.isLocalProxy = false;
+    proxySeat.connected = true;
+    proxySeat.socketId = socketId;
+    room.updatedAt = Date.now();
+    return { room, player: proxySeat, reconnected: false };
+  }
+
   if (room.players.length >= 10) {
     return { error: '房間已滿（上限 10 人）。' };
   }

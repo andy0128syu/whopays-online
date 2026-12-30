@@ -30,6 +30,7 @@ import {
   deleteRoom,
   GAME_LIST
 } from './roomStore.js';
+import { PAY_MODES } from './settlement.js';
 import {
   startGameRound,
   handleGameAction,
@@ -448,6 +449,9 @@ export function createAppServer({
         }
         if (allowedSwitch.includes(matchConfig.gameSwitchMode)) {
           ctx.room.matchConfig.gameSwitchMode = matchConfig.gameSwitchMode;
+        }
+        if (PAY_MODES.includes(matchConfig.payMode)) {
+          ctx.room.matchConfig.payMode = matchConfig.payMode;
         }
         if (GAME_LIST.some((g) => g.id === matchConfig.selectedGame)) {
           ctx.room.matchConfig.selectedGame = matchConfig.selectedGame;

@@ -7,6 +7,7 @@ import {
   weightedPickIndex,
   weightedPickPlayers
 } from './randomEngine.js';
+import { settlePayment } from './settlement.js';
 import { GAME_LIST, purgeLeavingPlayers } from './roomStore.js';
 
 // 各種「等人」的上限時間（毫秒），避免離線或發呆的玩家卡住整局
@@ -288,8 +289,22 @@ export function finalizeRound(room, loserId, reasonText) {
   };
   const totalMealCost = room.players.reduce((sum, p) => sum + (p.mealCost || 0), 0);
 
+  let settlement = null;
   if (matchFinished) {
-    room.totalPayCounts[loser.id] = (room.totalPayCounts[loser.id] || 0) + 1;
+    const usesWeights = getGameMeta(gs.gameType).weighting !== 'none';
+    settlement = settlePayment({
+      mode: room.matchConfig.payMode,
+      loser,
+      players: room.players,
+      eligibleIds: gs.eligibleIds,
+      weights: new Map(
+        gs.eligibleIds.map((id) => [id, usesWeights ? (gs.effectiveWeights[id] ?? 1) : 1])
+      ),
+      totalMealCost
+    });
+    for (const s of settlement.shares.filter((x) => x.isPayer)) {
+      room.totalPayCounts[s.id] = (room.totalPayCounts[s.id] || 0) + 1;
+    }
 
     const now = new Date();
     const mm = String(now.getMonth() + 1).padStart(2, '0');
@@ -302,6 +317,7 @@ export function finalizeRound(room, loserId, reasonText) {
       timestamp: `${mm}/${dd} ${hh}:${min}`,
       at: now.getTime(),
       totalMealCost,
+      settlement,
       gameType: gs.gameType,
       gameName: gs.gameName,
       gameIcon: gs.gameIcon,
@@ -320,7 +336,8 @@ export function finalizeRound(room, loserId, reasonText) {
     hits: nextHits,
     targetHits: target,
     matchFinished,
-    totalMealCost
+    totalMealCost,
+    settlement
   };
   purgeLeavingPlayers(room);
   room.updatedAt = Date.now();

@@ -1956,3 +1956,52 @@ button { touch-action: manipulation; }
   .mult-label { min-width: 34px; }
   .host-btn { width: 26px; height: 26px; }
 }
+
+/* ==================== 付款方式、常用群組與分享 ==================== */
+.config-hint { flex-basis: 100%; margin: 0; }
+
+.group-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+
+.group-chip {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.group-chip.active { border-color: var(--gold-dark); background: rgba(242, 181, 29, 0.24); }
+.group-chip button {
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.875rem;
+  padding: 6px 4px 6px 12px;
+  cursor: pointer;
+}
+.group-chip button + button { padding: 6px 12px 6px 6px; color: var(--muted); }
+
+.group-stats { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.group-stats p { margin: 4px 0 0; }
+
+.share-title { margin: 8px 0 6px; font-weight: 700; }
+.share-list { display: grid; gap: 6px; max-height: 38vh; overflow-y: auto; }
+.share-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.share-row.payer { border-color: var(--primary); }
+
+.modal-footer { flex-wrap: wrap; }
+.share-row .color-dot { display: inline-block; }

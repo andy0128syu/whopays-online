@@ -253,13 +253,49 @@ const tests = {
     assert.equal(host.socket.state.history[0].totalMealCost, 500);
   },
 
+  '付款方式的金額加總等於總餐費，壽星免付': async () => {
+    const { people: [host, a, b, bday] } = await makeRoom(3);
+    const h = host.socket;
+    await send(h, 'room:updateMealCost', { mealCost: 1001 });
+    await send(h, 'room:updateMultiplier', { playerId: bday.id, value: 0, isExact: true });
+    assert.equal((await send(a.socket, 'room:updateConfig', { matchConfig: { payMode: 'half' } })).ok, false);
+    for (const [payMode, size, payerCount] of [['all', 1, 1], ['half', 3, 1], ['two', 2, 2], ['bogus', 2, 2]]) {
+      await send(h, 'room:updateConfig', { matchConfig: { payMode } });
+      await send(h, 'game:start', { gameType: 'ladder' });
+      await act(h, 'revealAll');
+      const { shares } = h.state.gameState.result.settlement;
+      assert.equal(shares.length, size, payMode);
+      assert.equal(new Set(shares.map((s) => s.id)).size, size);
+      assert.equal(shares.filter((s) => s.isPayer).length, payerCount);
+      assert.equal(shares.reduce((sum, s) => sum + s.amount, 0), 1001);
+      assert.equal(shares.some((s) => s.id === bday.id), false);
+    }
+    const total = Object.values(h.state.totalPayCounts).reduce((x, y) => x + y, 0);
+    assert.equal(total, 6, '兩人平分時兩位都累計');
+  },
+
+  '本人用同名加入時接手代打座位': async () => {
+    const { code, people: [host] } = await makeRoom(0);
+    await send(host.socket, 'room:addProxies', { names: '阿華,佳佳' });
+    const seat = host.socket.state.players.find((p) => p.name === '阿華');
+    await send(host.socket, 'room:updateMealCost', { playerId: seat.id, mealCost: 250 });
+    const res = await send(await connect(), 'room:join', { code, name: '阿華' });
+    assert.equal(res.playerId, seat.id);
+    const now = host.socket.state.players;
+    assert.equal(now.length, 3);
+    assert.deepEqual(now.filter((p) => p.name === '阿華').map((p) => [p.isLocalProxy, p.mealCost]), [[false, 250]]);
+    await send(host.socket, 'game:start', { gameType: 'cards' });
+    const mid = await send(await connect(), 'room:join', { code, name: '佳佳' });
+    assert.notEqual(mid.playerId, now.find((p) => p.name === '佳佳').id, '進行中不接手');
+  },
+
   '靜態檔版本網址可長期快取': async () => {
     const res = await fetch(`${baseUrl}/?room=ABCD`);
     const html = await res.text();
     assert.equal(res.headers.get('cache-control'), 'no-cache');
     assert.ok(html.includes(`content="${baseUrl}/icons/og.png"`));
     const js = html.match(/src="(\/v\/\w+\/js\/app\.js)"/)[1];
-    for (const url of [js, js.replace('app.js', 'games-ui.js')]) {
+    for (const url of [js, js.replace('app.js', 'games/wheel.js')]) {
       const asset = await fetch(baseUrl + url);
       assert.equal(asset.status, 200);
       assert.match(asset.headers.get('cache-control'), /immutable/);
