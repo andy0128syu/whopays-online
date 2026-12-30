@@ -1,5 +1,8 @@
 import { sound } from './sound.js';
 import { renderGameStage, resetAnimations, setClockOffset } from './games-ui.js';
+import { shareResult, PAY_MODE_LABELS } from './share.js';
+import * as groups from './groups.js';
+import { recordPlay, getTopGames } from './usage.js';
 
 const socket = io();
 
@@ -17,10 +20,17 @@ let lastTabsKey = null;
 let showFullLobby = false;
 
 const GAME_CATEGORIES = [
+  { id: 'top', label: '⭐ 常玩' },
   { id: 'luck', label: '🍀 拼運氣' },
   { id: 'turn', label: '😱 輪流挑戰' },
   { id: 'skill', label: '⚡ 比反應心機' }
 ];
+
+const PAY_MODE_HINTS = {
+  all: '輸家付整桌的錢。',
+  half: '輸家付一半，其他人均分另一半，壽星免付。',
+  two: '遊戲輸家之外，系統再加抽一位，兩人平分。'
+};
 
 // 結果視窗延後多久彈出，讓大家先看完開獎畫面
 const RESULT_DELAY_MS = { ladder: 1900, wheel: 700 };
@@ -258,6 +268,12 @@ function renderAll() {
     btn.classList.toggle('active', btn.dataset.win === roomState.matchConfig.winMode);
     btn.disabled = !isHost;
   });
+  document.querySelectorAll('#payModeGroup .pill-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.pay === roomState.matchConfig.payMode);
+    btn.disabled = !isHost;
+  });
+  document.getElementById('payModeHint').textContent =
+    PAY_MODE_HINTS[roomState.matchConfig.payMode] || '';
   document.querySelectorAll('#switchModeGroup .pill-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.switch === roomState.matchConfig.gameSwitchMode);
     btn.disabled = !isHost;
@@ -438,12 +454,16 @@ function renderAll() {
       .map(
         (h) => `
           <div class="history-item">
-            <div><strong>${escapeHtml(h.payer?.name || '')} 買單</strong></div>
+            <div><strong>${escapeHtml(payerNames(h))} 買單</strong></div>
             <div class="history-meta">${escapeHtml(h.gameName)}｜${escapeHtml(formatTime(h))}${h.totalMealCost > 0 ? `｜${formatMoney(h.totalMealCost)}` : ''}</div>
           </div>`
       )
       .join('');
   }
+
+  if (isHost) groups.recordHistory(roomState);
+  renderGroups(isHost);
+  if (gs) recordPlay(gs);
 
   // 結算自動彈窗
   if (gs && gs.status === 'finished' && gs.result) {
@@ -464,12 +484,95 @@ function renderAll() {
   }
 }
 
+/** 紀錄或結果中要付主要款項的人（抽兩人平分時有兩位） */
+function payerNames(item) {
+  const payers = item.settlement?.shares.filter((x) => x.isPayer) || [item.payer];
+  return payers.map((p) => p?.name || '').join('、');
+}
+
+function settlementHtml(r) {
+  const s = r.settlement;
+  if (!s) return '';
+  if (s.payMode === 'all') {
+    return r.totalMealCost > 0
+      ? `<div class="modal-amount">本桌共 ${formatMoney(r.totalMealCost)}</div>`
+      : '';
+  }
+  const rows = s.shares
+    .map(
+      (x) => `<div class="share-row ${x.isPayer ? 'payer' : ''}">
+        <span><span class="color-dot" style="background:${x.color}"></span> ${escapeHtml(x.name)}</span>
+        <strong>${r.totalMealCost > 0 ? formatMoney(x.amount) : x.isPayer ? '一半' : '均分另一半'}</strong>
+      </div>`
+    )
+    .join('');
+  const total = r.totalMealCost > 0 ? `，本桌共 ${formatMoney(r.totalMealCost)}` : '';
+  return `<p class="small share-title">${PAY_MODE_LABELS[s.payMode]}${total}</p><div class="share-list">${rows}</div>`;
+}
+
+/** 常用群組只存在這台裝置，由房主載入名單並累計買單次數 */
+function renderGroups(isHost) {
+  const active = groups.getActiveGroup(roomState.code);
+  if (isHost) {
+    const chipsEl = document.getElementById('groupChips');
+    chipsEl.innerHTML = groups
+      .listGroups()
+      .map(
+        (g) => `<span class="group-chip ${active?.id === g.id ? 'active' : ''}">
+          <button data-load="${g.id}" title="載入這組名單">${escapeHtml(g.name)}（${g.members.length} 人）</button>
+          <button data-del="${g.id}" aria-label="刪除群組 ${escapeHtml(g.name)}">×</button>
+        </span>`
+      )
+      .join('');
+    chipsEl.querySelectorAll('[data-load]').forEach((btn) => {
+      btn.addEventListener('click', () => loadGroup(btn.dataset.load));
+    });
+    chipsEl.querySelectorAll('[data-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const g = groups.listGroups().find((x) => x.id === btn.dataset.del);
+        if (!g || !window.confirm(`確定要刪除「${g.name}」和它的累計次數嗎？`)) return;
+        groups.deleteGroup(g.id);
+        renderGroups(true);
+      });
+    });
+  }
+
+  const statsEl = document.getElementById('groupStats');
+  const counts = Object.entries(active?.counts || {}).sort((a, b) => b[1] - a[1]);
+  statsEl.classList.toggle('hidden', !isHost || !active);
+  statsEl.innerHTML = active
+    ? `<strong class="small">「${escapeHtml(active.name)}」歷次累計</strong>
+       <p class="muted small">${counts.length ? counts.map(([n, c]) => `${escapeHtml(n)} ${c} 次`).join('、') : '還沒有買單紀錄。'}</p>`
+    : '';
+}
+
+function loadGroup(id) {
+  const group = groups.listGroups().find((g) => g.id === id);
+  if (!group) return;
+  sound.click();
+  groups.activateGroup(roomState, id);
+  const present = new Set(roomState.players.map((p) => p.name));
+  const missing = group.members.filter((n) => !present.has(n));
+  const finish = () => {
+    renderGroups(true);
+    showToast(`已載入「${group.name}」，本人用同名加入時會自動接手座位`);
+  };
+  if (missing.length === 0) return finish();
+  socket.emit('room:addProxies', { names: missing.join(',') }, (res) => {
+    if (res && !res.ok) return showToast(res.error, true);
+    if (res?.count < missing.length) showToast('房間人數已滿，部分成員沒有加入', true);
+    finish();
+  });
+}
+
 /** 房主可分類挑選玩法；其他人只看目前選定的玩法 */
 function renderGameTabs(isHost) {
   const selectedId = roomState.matchConfig.selectedGame;
   const selected = gameList.find((g) => g.id === selectedId);
-  const category = gameCategory || selected?.category || 'luck';
-  const key = [isHost, selectedId, category].join('|');
+  const topIds = getTopGames(gameList);
+  const category =
+    gameCategory || (topIds.includes(selectedId) ? 'top' : selected?.category) || 'top';
+  const key = [isHost, selectedId, category, category === 'top' ? topIds : ''].join('|');
   if (key === lastTabsKey) return;
   lastTabsKey = key;
 
@@ -497,8 +600,11 @@ function renderGameTabs(isHost) {
     });
   });
 
-  tabsEl.innerHTML = gameList
-    .filter((g) => g.category === category)
+  const shown =
+    category === 'top'
+      ? topIds.map((id) => gameList.find((g) => g.id === id))
+      : gameList.filter((g) => g.category === category);
+  tabsEl.innerHTML = shown
     .map(
       (g) => `
       <button class="game-tab-btn ${g.id === selectedId ? 'active' : ''}" data-game="${g.id}">
@@ -520,6 +626,7 @@ function openResultModal(gs) {
   const headerTag = document.getElementById('modalHeaderTag');
   const body = document.getElementById('modalBody');
   const btnNext = document.getElementById('btnModalNext');
+  document.getElementById('btnShareResult').classList.toggle('hidden', !gs.result.matchFinished);
 
   const r = gs.result;
   headerTag.textContent = `第 ${gs.roundNumber} 局｜${gs.gameIcon} ${gs.gameName}`;
@@ -530,9 +637,9 @@ function openResultModal(gs) {
     : `🎯 中獎 ${r.hits} 次，再 ${remaining} 次就買單！`;
 
   body.innerHTML = `
-    <div class="modal-loser-name">${escapeHtml(r.payer.name)}</div>
+    <div class="modal-loser-name">${escapeHtml(payerNames(r))}</div>
     <div style="font-weight:800;font-size:1.08rem;margin-bottom:8px;">${subStatus}</div>
-    ${r.matchFinished && r.totalMealCost > 0 ? `<div class="modal-amount">本桌共 ${formatMoney(r.totalMealCost)}</div>` : ''}
+    ${settlementHtml(r)}
     <p class="muted small" style="margin:6px 0;">${escapeHtml(r.reason)}</p>
   `;
 
@@ -623,6 +730,13 @@ document.querySelectorAll('#winModeGroup .pill-btn').forEach((btn) => {
   });
 });
 
+document.querySelectorAll('#payModeGroup .pill-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    sound.click();
+    socket.emit('room:updateConfig', { matchConfig: { payMode: btn.dataset.pay } });
+  });
+});
+
 document.querySelectorAll('#switchModeGroup .pill-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     sound.click();
@@ -674,6 +788,28 @@ document.querySelectorAll('.emote-btn').forEach((btn) => {
     sound.click();
     socket.emit('party:emote', { emoji: btn.dataset.emoji, text: btn.dataset.text });
   });
+});
+
+document.getElementById('btnShareResult').addEventListener('click', async () => {
+  const gs = roomState?.gameState;
+  if (!gs?.result) return;
+  try {
+    const how = await shareResult(gs);
+    if (how === 'downloaded') showToast('📥 結果圖已下載');
+  } catch {
+    showToast('無法產生結果圖，請改用手機截圖', true);
+  }
+});
+
+document.getElementById('btnSaveGroup').addEventListener('click', () => {
+  if (!roomState) return;
+  const active = groups.getActiveGroup(roomState.code);
+  const name = window.prompt('群組名稱（同名會更新名單，累計次數會保留）', active?.name || '固定飯友');
+  if (!name?.trim()) return;
+  const error = groups.saveGroup(roomState, name);
+  if (error) return showToast(error, true);
+  renderGroups(true);
+  showToast(`💾 已儲存「${name.trim().slice(0, 12)}」，只存在這台裝置`);
 });
 
 document.getElementById('btnModalClose').addEventListener('click', () => {
