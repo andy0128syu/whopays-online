@@ -77,7 +77,7 @@ body {
 }
 
 .badge-online {
-  font-size: 0.78rem;
+  font-size: 0.875rem;
   font-weight: 700;
   background: var(--gold);
   color: #2b1d00;
@@ -103,7 +103,7 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.3);
   border-radius: 999px;
   padding: 7px 14px;
-  font-size: 0.85rem;
+  font-size: 0.875rem;
   font-weight: 700;
   cursor: pointer;
   font-family: inherit;
@@ -138,7 +138,7 @@ body {
 
 .muted { color: var(--muted); }
 .small { font-size: 0.88rem; }
-.tiny { font-size: 0.78rem; margin: 6px 0 0; }
+.tiny { font-size: 0.875rem; margin: 6px 0 0; }
 
 /* ==================== 按鈕與輸入框 ==================== */
 .btn {
@@ -173,8 +173,8 @@ body {
 .btn-outline:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
 
 .btn-lg { padding: 13px 20px; font-size: 1rem; width: 100%; }
-.btn-sm { padding: 7px 12px; font-size: 0.84rem; border-radius: 10px; }
-.btn-xs { padding: 5px 10px; font-size: 0.78rem; border-radius: 8px; }
+.btn-sm { padding: 7px 12px; font-size: 0.875rem; border-radius: 10px; }
+.btn-xs { padding: 5px 10px; font-size: 0.875rem; border-radius: 8px; }
 
 input[type="text"],
 input[type="number"] {
@@ -184,7 +184,7 @@ input[type="number"] {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  font-size: 0.95rem;
+  font-size: 1rem; /* 小於 16px 時 iOS 會在輸入時自動放大畫面 */
   font-family: inherit;
   outline: none;
 }
@@ -216,7 +216,7 @@ input:focus {
 
 .card-tag {
   display: inline-block;
-  font-size: 0.78rem;
+  font-size: 0.875rem;
   font-weight: 800;
   padding: 3px 10px;
   border-radius: 999px;
@@ -237,7 +237,7 @@ input:focus {
 }
 
 .field-label {
-  font-size: 0.84rem;
+  font-size: 0.875rem;
   font-weight: 700;
   display: block;
   margin-bottom: 4px;
@@ -269,7 +269,7 @@ input:focus {
 
 .feature-item p {
   margin: 4px 0 0;
-  font-size: 0.84rem;
+  font-size: 0.875rem;
   color: var(--muted);
 }
 
@@ -303,7 +303,7 @@ input:focus {
 }
 
 .room-code-label {
-  font-size: 0.8rem;
+  font-size: 0.875rem;
   color: var(--muted);
   font-weight: 700;
 }
@@ -322,7 +322,7 @@ input:focus {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.84rem;
+  font-size: 0.875rem;
   font-weight: 700;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -338,7 +338,7 @@ input:focus {
 }
 
 .emote-hint {
-  font-size: 0.8rem;
+  font-size: 0.875rem;
   color: var(--muted);
 }
 
@@ -415,7 +415,7 @@ input:focus {
 }
 
 .mini-badge {
-  font-size: 0.76rem;
+  font-size: 0.875rem;
   font-weight: 700;
   padding: 3px 9px;
   border-radius: 999px;
@@ -459,7 +459,7 @@ input:focus {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.84rem;
+  font-size: 0.875rem;
   font-weight: 700;
 }
 
@@ -556,7 +556,7 @@ input:focus {
 }
 
 .config-label {
-  font-size: 0.84rem;
+  font-size: 0.875rem;
   font-weight: 700;
   color: var(--muted);
   white-space: nowrap;
@@ -574,7 +574,7 @@ input:focus {
   color: var(--text);
   border-radius: 999px;
   padding: 6px 12px;
-  font-size: 0.82rem;
+  font-size: 0.875rem;
   font-weight: 700;
   cursor: pointer;
   font-family: inherit;
@@ -594,7 +594,7 @@ input:focus {
 }
 
 .count-tag {
-  font-size: 0.8rem;
+  font-size: 0.875rem;
   background: var(--surface);
   border: 1px solid var(--border);
   padding: 2px 8px;
@@ -649,7 +649,7 @@ input:focus {
 }
 
 .status-tag {
-  font-size: 0.7rem;
+  font-size: 0.875rem;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--card);
@@ -681,14 +681,14 @@ input:focus {
 .mult-label {
   min-width: 44px;
   text-align: center;
-  font-size: 0.82rem;
+  font-size: 0.875rem;
   font-weight: 800;
 }
 
 .prob-label {
   min-width: 42px;
   text-align: right;
-  font-size: 0.8rem;
+  font-size: 0.875rem;
   color: var(--muted);
   font-weight: 700;
 }
@@ -709,7 +709,7 @@ input:focus {
 }
 
 .engine-badge {
-  font-size: 0.74rem;
+  font-size: 0.875rem;
   font-weight: 800;
   background: rgba(124, 58, 237, 0.14);
   color: #7c3aed;
@@ -795,7 +795,7 @@ input:focus {
   background: var(--card);
   color: var(--text);
   font-weight: 800;
-  font-size: 0.84rem;
+  font-size: 0.875rem;
   cursor: pointer;
   font-family: inherit;
   overflow: hidden;
@@ -819,7 +819,7 @@ input:focus {
   background: var(--card);
   border: 1.5px dashed var(--border);
   font-weight: 800;
-  font-size: 0.82rem;
+  font-size: 0.875rem;
 }
 .ladder-exit.safe {
   border-style: solid;
@@ -947,7 +947,7 @@ input:focus {
   background: var(--card);
   border-radius: 10px;
   border: 1px solid var(--border);
-  font-size: 0.86rem;
+  font-size: 0.875rem;
 }
 
 /* 5. 骰子比大小 */
@@ -991,7 +991,7 @@ input:focus {
   color: var(--primary);
 }
 .dice-bonus-tag {
-  font-size: 0.74rem;
+  font-size: 0.875rem;
   font-weight: 800;
   padding: 2px 8px;
   border-radius: 999px;
@@ -1038,7 +1038,7 @@ input:focus {
   border-radius: 999px;
   color: #fff;
   font-weight: 800;
-  font-size: 0.84rem;
+  font-size: 0.875rem;
   white-space: nowrap;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
   transition: left 0.085s linear;
@@ -1091,7 +1091,7 @@ input:focus {
   background: var(--card);
   border: 2px solid var(--border);
   font-weight: 800;
-  font-size: 0.84rem;
+  font-size: 0.875rem;
 }
 .bomb-seat.active {
   color: #fff;
@@ -1241,11 +1241,11 @@ input:focus {
   border-radius: 10px;
   background: var(--surface);
   border: 1px solid var(--border);
-  font-size: 0.84rem;
+  font-size: 0.875rem;
 }
 .history-meta {
   text-align: right;
-  font-size: 0.76rem;
+  font-size: 0.875rem;
   color: var(--muted);
 }
 
@@ -1314,7 +1314,7 @@ input:focus {
   margin-top: 8px;
 }
 .mystery-chip {
-  font-size: 0.78rem;
+  font-size: 0.875rem;
   padding: 5px 8px;
   border-radius: 8px;
   background: var(--card);
@@ -1367,7 +1367,7 @@ input:focus {
   color: #fff;
   padding: 10px 14px;
   border-radius: 12px;
-  font-size: 0.86rem;
+  font-size: 0.875rem;
   font-weight: 700;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.26);
   border-left: 4px solid var(--gold);
@@ -1407,7 +1407,7 @@ input:focus {
 }
 
 .meal-input-wrap span {
-  font-size: 0.78rem;
+  font-size: 0.875rem;
   font-weight: 800;
   color: var(--muted);
 }
@@ -1417,7 +1417,7 @@ input:focus {
   padding: 3px 4px !important;
   border: none !important;
   background: transparent !important;
-  font-size: 0.84rem !important;
+  font-size: 1rem !important;
   font-weight: 700;
   text-align: right;
   box-shadow: none !important;
@@ -1462,7 +1462,7 @@ input:focus {
 }
 
 .horse-tap-count {
-  font-size: 0.84rem;
+  font-size: 0.875rem;
   color: var(--muted);
   font-weight: 700;
 }
@@ -1637,7 +1637,7 @@ input:focus {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 0.86rem;
+  font-size: 0.875rem;
 }
 
 /* ==================== 14. 海盜桶插劍 ==================== */
@@ -1881,3 +1881,78 @@ input:focus {
 
 
 
+
+/* ==================== 邀請加入、玩法分類與結算 ==================== */
+button { touch-action: manipulation; }
+
+.link-btn {
+  display: none;
+  margin: 14px auto 0;
+  padding: 8px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.9rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.invite-mode #createCard,
+.invite-mode .feature-strip,
+.invite-mode .join-code-field { display: none; }
+.invite-mode .two-col-inputs { grid-template-columns: 1fr; }
+.invite-mode .lobby-grid { max-width: 480px; margin: 0 auto; grid-template-columns: 1fr; }
+.invite-mode .link-btn { display: block; }
+
+.game-categories { margin-bottom: 12px; }
+
+.weighting-note {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.9rem;
+}
+
+.host-btn {
+  border: 1px solid var(--border);
+  background: var(--card);
+  border-radius: 8px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.modal-amount {
+  font-size: 1.35rem;
+  font-weight: 900;
+  margin: 4px 0 8px;
+}
+
+.ladder-path-draw {
+  stroke-dasharray: 1;
+  animation: ladderDraw 1.3s ease-in-out both;
+}
+
+@keyframes ladderDraw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ladder-path-draw { animation: none; }
+}
+
+.btn, .count-tag { white-space: nowrap; }
+.player-controls { flex-wrap: wrap; }
+.game-tabs:empty { display: none; }
+.game-desc { margin: 0 0 12px; }
+.conn-banner { position: sticky; top: 8px; z-index: 50; background: #fbe9b7; color: #2b1d00; }
+
+@media (max-width: 480px) {
+  .mult-label { min-width: 34px; }
+  .host-btn { width: 26px; height: 26px; }
+}

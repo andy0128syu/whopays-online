@@ -2,6 +2,8 @@ import express from 'express';
 import { createServer } from 'node:http';
 import { Server } from 'socket.io';
 import path from 'node:path';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
@@ -22,13 +24,18 @@ import {
   resetMatchProgress,
   clearHistory,
   serializeRoomForClient,
+  assignNewHost,
+  transferHost,
+  isRoundActive,
+  deleteRoom,
   GAME_LIST
 } from './roomStore.js';
 import {
   startGameRound,
   handleGameAction,
   sanitizeGameState,
-  clearRoomTimers
+  clearRoomTimers,
+  syncChoiceTimer
 } from './games.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -49,7 +56,28 @@ function getLanIp() {
   return 'localhost';
 }
 
-export function createAppServer() {
+const HOST_GRACE_MS = 30000; // 房主離線多久後自動移交
+const EMOTES_PER_SECOND = 2;
+
+/** 依 public 內容計算版本碼，內容一變網址就跟著變，才能放心長期快取 */
+function computeAssetVersion() {
+  const hash = createHash('sha256');
+  const files = readdirSync(PUBLIC_DIR, { recursive: true, withFileTypes: true })
+    .filter((f) => f.isFile())
+    .map((f) => path.join(f.parentPath ?? f.path, f.name))
+    .sort();
+  for (const file of files) hash.update(file).update(readFileSync(file));
+  return hash.digest('hex').slice(0, 10);
+}
+
+function escapeAttr(value) {
+  return String(value).replace(/[&"<>]/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+export function createAppServer({
+  hostGraceMs = HOST_GRACE_MS,
+  versionedAssets = process.env.NODE_ENV === 'production'
+} = {}) {
   const app = express();
   app.set('trust proxy', 1);
   const httpServer = createServer(app);
@@ -60,7 +88,30 @@ export function createAppServer() {
   });
 
   app.use(express.json());
-  app.use(express.static(PUBLIC_DIR));
+
+  const assetVersion = versionedAssets ? computeAssetVersion() : null;
+  const sendIndex = (req, res) => {
+    const origin =
+      process.env.RENDER_EXTERNAL_URL || `${req.protocol}://${req.headers.host || 'localhost'}`;
+    let html = readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8').replaceAll(
+      '__ORIGIN__',
+      escapeAttr(origin)
+    );
+    if (assetVersion) {
+      html = html
+        .replace('href="/styles.css"', `href="/v/${assetVersion}/styles.css"`)
+        .replace('src="/js/app.js"', `src="/v/${assetVersion}/js/app.js"`);
+    }
+    res.set('Cache-Control', 'no-cache').type('html').send(html);
+  };
+  app.get(['/', '/index.html'], sendIndex);
+  if (assetVersion) {
+    app.use(
+      `/v/${assetVersion}`,
+      express.static(PUBLIC_DIR, { index: false, maxAge: '1y', immutable: true })
+    );
+  }
+  app.use(express.static(PUBLIC_DIR, { index: false }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, timestamp: Date.now(), games: GAME_LIST.length });
@@ -95,6 +146,7 @@ export function createAppServer() {
   });
 
   function broadcastRoom(room) {
+    syncChoiceTimer(room, () => broadcastRoom(room));
     const payload = serializeRoomForClient(room, sanitizeGameState);
     io.to(room.code).emit('room:state', payload);
   }
@@ -109,8 +161,120 @@ export function createAppServer() {
     return { room, player };
   }
 
+  function toastRoom(room, text) {
+    io.to(room.code).emit('party:toast', { text });
+  }
+
+  /** 房主離線時開始倒數，逾時仍未回來就移交給在線玩家 */
+  function scheduleHostCheck(room) {
+    const host = room.players.find((p) => p.id === room.hostId);
+    if (host?.connected) {
+      clearTimeout(room._hostTimer);
+      room._hostTimer = null;
+      return;
+    }
+    if (room._hostTimer) return;
+    room._hostTimer = setTimeout(() => {
+      room._hostTimer = null;
+      if (getRoom(room.code) !== room) return;
+      const current = room.players.find((p) => p.id === room.hostId);
+      if (current?.connected) return;
+      const hasOnline = room.players.some((p) => !p.isLocalProxy && !p.leaving && p.connected);
+      if (!hasOnline) return; // 等有人回來時會再次檢查
+      assignNewHost(room);
+      const next = room.players.find((p) => p.id === room.hostId);
+      broadcastRoom(room);
+      toastRoom(room, `👑 房主離線太久，已移交給 ${next.name}`);
+    }, hostGraceMs);
+    room._hostTimer.unref?.();
+  }
+
+  /** 玩家主動離開：釋出名額，最後一位真人離開時關閉房間 */
+  function leaveRoom(room, player) {
+    const wasHost = player.id === room.hostId;
+    const isLastRealPlayer = !room.players.some(
+      (p) => p.id !== player.id && !p.isLocalProxy && !p.leaving
+    );
+    if (isLastRealPlayer) {
+      clearTimeout(room._hostTimer);
+      clearRoomTimers(room);
+      deleteRoom(room);
+      return;
+    }
+    removePlayer(room, player.id);
+    broadcastRoom(room);
+    const next = room.players.find((p) => p.id === room.hostId);
+    toastRoom(room, `🚪 ${player.name} 離開了房間${wasHost && next ? `，房主改由 ${next.name} 擔任` : ''}`);
+    scheduleHostCheck(room);
+  }
+
+  function detachSocket(socket) {
+    if (socket.data.roomCode) socket.leave(socket.data.roomCode);
+    socket.data.roomCode = null;
+    socket.data.playerId = null;
+  }
+
+  /** 換房或重新建房前，先退出這條連線原本所在的房間 */
+  function leaveCurrentRoom(socket) {
+    const ctx = getSocketContext(socket);
+    detachSocket(socket);
+    if (ctx) leaveRoom(ctx.room, ctx.player);
+  }
+
+  /** 量測往返延遲，取最近 5 次的最小值，供比反應的玩法校正 */
+  function measureLatency(socket) {
+    const startedAt = Date.now();
+    socket.timeout(3000).emit('latency:ping', (err) => {
+      if (err) return;
+      const samples = (socket.data.rttSamples ||= []);
+      samples.push(Date.now() - startedAt);
+      if (samples.length > 5) samples.shift();
+      const ctx = getSocketContext(socket);
+      if (ctx) ctx.player.rtt = Math.min(...samples);
+    });
+  }
+
   io.on('connection', (socket) => {
-    socket.on('room:create', ({ hostName } = {}, ack) => {
+    // 統一把關：不合格式的資料一律視為空物件，單一事件出錯也不會讓整個伺服器停擺
+    const on = (event, handler) => {
+      socket.on(event, (...args) => {
+        const last = args[args.length - 1];
+        const ack = typeof last === 'function' ? last : undefined;
+        const first = args[0];
+        const payload = first && typeof first === 'object' ? first : {};
+        try {
+          handler(payload, ack);
+        } catch (err) {
+          console.error(`[${event}]`, err);
+          ack?.({ ok: false, error: '伺服器處理時發生錯誤，請再試一次。' });
+        }
+      });
+    };
+
+    const latencyTimer = setInterval(() => measureLatency(socket), 10000);
+
+    on('time:sync', (_payload, ack) => ack?.({ now: Date.now() }));
+
+    on('room:leave', (_payload, ack) => {
+      leaveCurrentRoom(socket);
+      ack?.({ ok: true });
+    });
+
+    on('room:transferHost', ({ playerId } = {}, ack) => {
+      const ctx = getSocketContext(socket);
+      if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
+      if (ctx.player.id !== ctx.room.hostId) {
+        return ack?.({ ok: false, error: '只有房主可以移交房主身分。' });
+      }
+      const res = transferHost(ctx.room, playerId);
+      if (res.error) return ack?.({ ok: false, error: res.error });
+      broadcastRoom(ctx.room);
+      toastRoom(ctx.room, `👑 ${res.host.name} 成為新房主`);
+      ack?.({ ok: true });
+    });
+
+    on('room:create', ({ hostName } = {}, ack) => {
+      leaveCurrentRoom(socket);
       const { room, player } = createRoom({
         hostName,
         socketId: socket.id
@@ -118,6 +282,7 @@ export function createAppServer() {
       socket.data.roomCode = room.code;
       socket.data.playerId = player.id;
       socket.join(room.code);
+      measureLatency(socket);
       broadcastRoom(room);
       if (typeof ack === 'function') {
         ack({
@@ -125,25 +290,30 @@ export function createAppServer() {
           roomCode: room.code,
           playerId: player.id,
           token: player.token,
+          gameList: GAME_LIST,
           state: serializeRoomForClient(room, sanitizeGameState)
         });
       }
     });
 
-    socket.on('room:join', ({ code, name, token } = {}, ack) => {
+    on('room:join', ({ code, name, token } = {}, ack) => {
+      const ctx = getSocketContext(socket);
+      if (ctx && ctx.room !== getRoom(code) && getRoom(code)) leaveCurrentRoom(socket);
       const res = joinRoom(code, {
         name,
         socketId: socket.id,
         token
       });
       if (res.error) {
-        if (typeof ack === 'function') ack({ ok: false, error: res.error });
+        ack?.({ ok: false, error: res.error });
         return;
       }
       const { room, player, reconnected } = res;
       socket.data.roomCode = room.code;
       socket.data.playerId = player.id;
       socket.join(room.code);
+      measureLatency(socket);
+      scheduleHostCheck(room);
       broadcastRoom(room);
 
       if (!reconnected) {
@@ -159,12 +329,13 @@ export function createAppServer() {
           playerId: player.id,
           token: player.token,
           reconnected,
+          gameList: GAME_LIST,
           state: serializeRoomForClient(room, sanitizeGameState)
         });
       }
     });
 
-    socket.on('room:addProxies', ({ names } = {}, ack) => {
+    on('room:addProxies', ({ names } = {}, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
       if (ctx.player.id !== ctx.room.hostId) {
@@ -176,19 +347,25 @@ export function createAppServer() {
       ack?.({ ok: true, count: res.added.length });
     });
 
-    socket.on('room:removePlayer', ({ playerId } = {}, ack) => {
+    on('room:removePlayer', ({ playerId } = {}, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
       if (ctx.player.id !== ctx.room.hostId && ctx.player.id !== playerId) {
         return ack?.({ ok: false, error: '沒有權限移除其他玩家。' });
       }
+      const target = ctx.room.players.find((p) => p.id === playerId);
+      const targetSocket = target?.socketId ? io.sockets.sockets.get(target.socketId) : null;
       const res = removePlayer(ctx.room, playerId);
       if (res.error) return ack?.({ ok: false, error: res.error });
+      if (targetSocket) {
+        detachSocket(targetSocket);
+        targetSocket.emit('room:kicked');
+      }
       broadcastRoom(ctx.room);
       ack?.({ ok: true });
     });
 
-    socket.on('room:updateMultiplier', ({ playerId, delta, value, isExact } = {}, ack) => {
+    on('room:updateMultiplier', ({ playerId, delta, value, isExact } = {}, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
       if (ctx.player.id !== ctx.room.hostId) {
@@ -199,7 +376,7 @@ export function createAppServer() {
       ack?.({ ok: true });
     });
 
-    socket.on('room:updateMealCost', ({ playerId, mealCost } = {}, ack) => {
+    on('room:updateMealCost', ({ playerId, mealCost } = {}, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
       const targetId = playerId || ctx.player.id;
@@ -211,7 +388,7 @@ export function createAppServer() {
       ack?.({ ok: true });
     });
 
-    socket.on('room:resetMealCosts', (_payload, ack) => {
+    on('room:resetMealCosts', (_payload, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
       if (ctx.player.id !== ctx.room.hostId) {
@@ -222,7 +399,7 @@ export function createAppServer() {
       ack?.({ ok: true });
     });
 
-    socket.on('room:resetMultipliers', (_payload, ack) => {
+    on('room:resetMultipliers', (_payload, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
       if (ctx.player.id !== ctx.room.hostId) {
@@ -233,7 +410,7 @@ export function createAppServer() {
       ack?.({ ok: true });
     });
 
-    socket.on('room:shufflePlayers', (_payload, ack) => {
+    on('room:shufflePlayers', (_payload, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
       if (ctx.player.id !== ctx.room.hostId) {
@@ -244,7 +421,7 @@ export function createAppServer() {
       ack?.({ ok: true });
     });
 
-    socket.on('room:clearProxies', (_payload, ack) => {
+    on('room:clearProxies', (_payload, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
       if (ctx.player.id !== ctx.room.hostId) {
@@ -255,7 +432,7 @@ export function createAppServer() {
       ack?.({ ok: true });
     });
 
-    socket.on('room:updateConfig', ({ matchConfig } = {}, ack) => {
+    on('room:updateConfig', ({ matchConfig } = {}, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
       if (ctx.player.id !== ctx.room.hostId) {
@@ -291,19 +468,21 @@ export function createAppServer() {
       ack?.({ ok: true });
     });
 
-    socket.on('room:resetMatch', (_payload, ack) => {
+    on('room:resetMatch', (_payload, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
       if (ctx.player.id !== ctx.room.hostId) {
         return ack?.({ ok: false, error: '只有房主可以重新開戰。' });
       }
+      const voided = isRoundActive(ctx.room);
       clearRoomTimers(ctx.room);
       resetMatchProgress(ctx.room);
+      toastRoom(ctx.room, voided ? '🔄 房主重新開戰，進行中的一局作廢' : '🔄 房主重新開戰，累計次數歸零');
       broadcastRoom(ctx.room);
       ack?.({ ok: true });
     });
 
-    socket.on('room:clearHistory', (_payload, ack) => {
+    on('room:clearHistory', (_payload, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
       if (ctx.player.id !== ctx.room.hostId) {
@@ -314,20 +493,27 @@ export function createAppServer() {
       ack?.({ ok: true });
     });
 
-    socket.on('game:start', ({ gameType } = {}, ack) => {
+    on('game:start', ({ gameType, restart } = {}, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
       if (ctx.player.id !== ctx.room.hostId) {
         return ack?.({ ok: false, error: '只有房主可以開局或切換下一局。' });
       }
 
+      const voided = isRoundActive(ctx.room) ? ctx.room.gameState : null;
+      if (voided && !restart) {
+        return ack?.({ ok: false, error: '本局還在進行中，請先確認要重新出題。' });
+      }
       const res = startGameRound(ctx.room, gameType || null);
       if (res.error) return ack?.({ ok: false, error: res.error });
+      if (voided) {
+        toastRoom(ctx.room, `🔄 房主重新出題，第 ${voided.roundNumber} 局 ${voided.gameName} 作廢`);
+      }
       broadcastRoom(ctx.room);
       ack?.({ ok: true });
     });
 
-    socket.on('game:action', ({ action, payload } = {}, ack) => {
+    on('game:action', ({ action, payload } = {}, ack) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return ack?.({ ok: false, error: '尚未加入房間。' });
 
@@ -343,9 +529,13 @@ export function createAppServer() {
       ack?.({ ok: true });
     });
 
-    socket.on('party:emote', ({ emoji, text } = {}) => {
+    on('party:emote', ({ emoji, text } = {}) => {
       const ctx = getSocketContext(socket);
       if (!ctx) return;
+      const now = Date.now();
+      const recent = (socket.data.emoteTimes || []).filter((t) => now - t < 1000);
+      if (recent.length >= EMOTES_PER_SECOND) return;
+      socket.data.emoteTimes = [...recent, now];
       const safeEmoji = String(emoji || '🔥').slice(0, 4);
       const safeText = String(text || '').slice(0, 18);
       io.to(ctx.room.code).emit('party:emote', {
@@ -358,10 +548,12 @@ export function createAppServer() {
       });
     });
 
-    socket.on('disconnect', () => {
+    on('disconnect', () => {
+      clearInterval(latencyTimer);
       const info = handleDisconnect(socket.id);
       if (info && info.room) {
         broadcastRoom(info.room);
+        scheduleHostCheck(info.room);
       }
     });
   });

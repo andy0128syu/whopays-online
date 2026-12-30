@@ -7,7 +7,17 @@ import {
   weightedPickIndex,
   weightedPickPlayers
 } from './randomEngine.js';
-import { GAME_LIST } from './roomStore.js';
+import { GAME_LIST, purgeLeavingPlayers } from './roomStore.js';
+
+// 各種「等人」的上限時間（毫秒），避免離線或發呆的玩家卡住整局
+export const GAME_TIMINGS = {
+  choiceMs: 20000, // 猜拳／少數決：第一個人選好後，其他人的倒數
+  offlineChoiceMs: 5000, // 只剩離線玩家未選時
+  autoChoiceMs: 1500, // 場上只剩代打或離線玩家時
+  reflexMs: 8000, // 閃電搶答：綠燈後多久視為沒按
+  raceMs: 60000, // 賽馬：最長比賽時間
+  stopwatchGraceMs: 10000 // 盲測讀秒：超過目標秒數多久後強制結算
+};
 
 function getGameMeta(gameType) {
   return GAME_LIST.find((g) => g.id === gameType) || GAME_LIST[0];
@@ -19,6 +29,11 @@ function getEligiblePlayers(room) {
 }
 
 export function clearRoomTimers(room) {
+  if (room && room._roundTimer) {
+    clearTimeout(room._roundTimer);
+    room._roundTimer = null;
+  }
+  clearChoiceTimer(room);
   if (room && room._horseBotTimer) {
     clearInterval(room._horseBotTimer);
     room._horseBotTimer = null;
@@ -31,6 +46,79 @@ export function clearRoomTimers(room) {
     for (const t of room._reflexTimers) clearTimeout(t);
     room._reflexTimers = [];
   }
+}
+
+function clearChoiceTimer(room) {
+  if (!room?._choice) return;
+  clearTimeout(room._choice.timer);
+  room._choice = null;
+}
+
+/** 設定整局的保險計時器：時間到且仍是同一局、尚未結束時才執行 */
+function setRoundTimer(room, ms, onTimeout, onAsyncUpdate) {
+  const gs = room.gameState;
+  clearTimeout(room._roundTimer);
+  room._roundTimer = setTimeout(() => {
+    room._roundTimer = null;
+    if (room.gameState !== gs || gs.status === 'finished') return;
+    onTimeout(gs);
+    if (onAsyncUpdate) onAsyncUpdate();
+  }, ms);
+}
+
+/** 取得玩家的網路往返延遲（毫秒），上限 500 避免被刻意拉長來佔便宜 */
+function getRtt(room, playerId) {
+  const rtt = room.players.find((p) => p.id === playerId)?.rtt;
+  return Number.isFinite(rtt) ? Math.min(500, Math.max(0, rtt)) : 0;
+}
+
+/**
+ * 猜拳／少數決的倒數。每次房間狀態變動時呼叫，可重複呼叫。
+ * 有人選好後開始倒數，時間到由系統替未選的人隨機選。
+ */
+export function syncChoiceTimer(room, onAsyncUpdate) {
+  const gs = room.gameState;
+  const game = gs?.rps || gs?.minority;
+  if (!game || gs.status === 'finished') {
+    clearChoiceTimer(room);
+    return;
+  }
+
+  const picks = gs.rps ? game.picks : game.votes;
+  const key = `${gs.roundId}:${game.subRound}`;
+  if (room._choice && room._choice.key !== key) clearChoiceTimer(room);
+
+  const online = game.activeIds
+    .map((id) => room.players.find((p) => p.id === id))
+    .filter((p) => p && !p.isLocalProxy && !p.leaving && p.connected);
+
+  let delay = null;
+  if (online.length === 0) delay = GAME_TIMINGS.autoChoiceMs;
+  else if (Object.keys(picks).length > 0) {
+    delay = online.every((p) => picks[p.id])
+      ? GAME_TIMINGS.offlineChoiceMs
+      : GAME_TIMINGS.choiceMs;
+  }
+
+  if (delay === null) {
+    clearChoiceTimer(room);
+    game.deadlineAt = null;
+    return;
+  }
+
+  const deadlineAt = Date.now() + delay;
+  if (room._choice && room._choice.deadlineAt <= deadlineAt) return;
+  clearChoiceTimer(room);
+  game.deadlineAt = deadlineAt;
+  const timer = setTimeout(() => {
+    room._choice = null;
+    if (room.gameState !== gs || gs.status === 'finished') return;
+    game.deadlineAt = null;
+    if (gs.rps) evaluateRpsRound(room, true);
+    else evaluateMinorityRound(room, true);
+    if (onAsyncUpdate) onAsyncUpdate();
+  }, delay);
+  room._choice = { key, deadlineAt, timer };
 }
 
 export function pickNextGameType(room, explicitGameType = null) {
@@ -52,6 +140,7 @@ export function pickNextGameType(room, explicitGameType = null) {
 }
 
 export function startGameRound(room, explicitGameType = null) {
+  purgeLeavingPlayers(room);
   const eligible = getEligiblePlayers(room);
   if (eligible.length < 2) {
     return { error: '至少需要 2 位非壽星玩家才能開始遊戲！' };
@@ -197,6 +286,7 @@ export function finalizeRound(room, loserId, reasonText) {
     name: loser.name,
     color: loser.color
   };
+  const totalMealCost = room.players.reduce((sum, p) => sum + (p.mealCost || 0), 0);
 
   if (matchFinished) {
     room.totalPayCounts[loser.id] = (room.totalPayCounts[loser.id] || 0) + 1;
@@ -210,6 +300,8 @@ export function finalizeRound(room, loserId, reasonText) {
     room.history.unshift({
       id: `${Date.now()}_${cryptoInt(100, 999)}`,
       timestamp: `${mm}/${dd} ${hh}:${min}`,
+      at: now.getTime(),
+      totalMealCost,
       gameType: gs.gameType,
       gameName: gs.gameName,
       gameIcon: gs.gameIcon,
@@ -227,8 +319,10 @@ export function finalizeRound(room, loserId, reasonText) {
     reason: reasonText,
     hits: nextHits,
     targetHits: target,
-    matchFinished
+    matchFinished,
+    totalMealCost
   };
+  purgeLeavingPlayers(room);
   room.updatedAt = Date.now();
   return gs;
 }
@@ -514,11 +608,9 @@ function actionWheel(room, actorId, action, payload, onAsyncUpdate) {
     gs.status = 'animating';
 
     const capturedSpinId = wheel.spinId;
-    const capturedRound = gs.roundNumber;
 
     setTimeout(() => {
-      if (!room.gameState || room.gameState.roundNumber !== capturedRound) return;
-      if (room.gameState.gameType !== 'wheel') return;
+      if (room.gameState !== gs) return;
       if (room.gameState.wheel.spinId !== capturedSpinId) return;
 
       const w = room.gameState.wheel;
@@ -912,23 +1004,26 @@ function advanceHorseRacer(room, gs, targetId, ignoreThrottle = false) {
 
   // 當倒數第 2 匹馬也衝線，只剩最後 1 匹未過線時，立刻判定最後一名買單！
   if (horse.rankings.length >= horse.racers.length - 1) {
-    const remaining = horse.racers.filter((r) => !horse.rankings.includes(r.id));
-    if (remaining.length > 0) {
-      remaining.sort((a, b) => (horse.positions[b.id] || 0) - (horse.positions[a.id] || 0));
-      for (const r of remaining) {
-        horse.rankings.push(r.id);
-      }
-    }
-    horse.phase = 'finished';
-    const loserId = horse.rankings[horse.rankings.length - 1];
-    const loser = room.players.find((p) => p.id === loserId);
-    finalizeRound(
-      room,
-      loserId,
-      `比手速賽馬結束！${loser.name}（共按 ${horse.taps[loserId] || 0} 下）最後墊底買單！`
-    );
+    finishHorseRace(room, gs);
   }
   return true;
+}
+
+/** 未衝線者依目前進度排名，最後一名買單（進度相同時隨機決定先後） */
+function finishHorseRace(room, gs) {
+  const { horse } = gs;
+  const remaining = cryptoShuffle(horse.racers.filter((r) => !horse.rankings.includes(r.id)));
+  remaining.sort((a, b) => (horse.positions[b.id] || 0) - (horse.positions[a.id] || 0));
+  for (const r of remaining) horse.rankings.push(r.id);
+
+  horse.phase = 'finished';
+  const loserId = horse.rankings[horse.rankings.length - 1];
+  const loser = room.players.find((p) => p.id === loserId);
+  finalizeRound(
+    room,
+    loserId,
+    `比手速賽馬結束！${loser.name}（共按 ${horse.taps[loserId] || 0} 下）最後墊底買單！`
+  );
 }
 
 function actionHorse(room, actorId, action, payload, onAsyncUpdate) {
@@ -970,6 +1065,7 @@ function actionHorse(room, actorId, action, payload, onAsyncUpdate) {
       }, 240);
     }
 
+    setRoundTimer(room, GAME_TIMINGS.raceMs, () => finishHorseRace(room, gs), onAsyncUpdate);
     return { ok: true };
   }
 
@@ -1689,6 +1785,12 @@ function actionStopwatch(room, actorId, action, payload, onAsyncUpdate) {
         room._stopwatchBotTimers.push(timer);
       }
     }
+    setRoundTimer(
+      room,
+      stopwatch.targetSec * 1000 + GAME_TIMINGS.stopwatchGraceMs,
+      () => finalizeStopwatchIfComplete(room, true),
+      onAsyncUpdate
+    );
     return { ok: true };
   }
 
@@ -1703,7 +1805,9 @@ function actionStopwatch(room, actorId, action, payload, onAsyncUpdate) {
     }
     if (stopwatch.records[targetId]) return { ok: true };
 
-    const elapsedSec = Number(((Date.now() - stopwatch.startedAt) / 1000).toFixed(2));
+    // 扣除按下按鈕到伺服器收到的單程網路延遲
+    const pressedAt = Date.now() - getRtt(room, targetId) / 2;
+    const elapsedSec = Number((Math.max(0, pressedAt - stopwatch.startedAt) / 1000).toFixed(2));
     const diffSec = Number(Math.abs(elapsedSec - stopwatch.targetSec).toFixed(2));
     stopwatch.records[targetId] = { elapsedSec, diffSec };
     finalizeStopwatchIfComplete(room, false);
@@ -1819,28 +1923,52 @@ function initReflex(eligible) {
   };
 }
 
-function checkReflexFinish(room) {
+/** 記錄扣除網路延遲後的反應時間，並依快慢重新排名 */
+function recordReflexPress(room, reflex, playerId) {
+  const raw = Date.now() - reflex.greenAt;
+  reflex.reactions[playerId] = Math.max(1, Math.round(raw - getRtt(room, playerId)));
+  reflex.order.push(playerId);
+  reflex.order.sort((a, b) => reflex.reactions[a] - reflex.reactions[b]);
+}
+
+/**
+ * 全員按下，或最後一人已不可能追上目前最慢者時結算。
+ * 最後一人的按鍵可能還在路上，因此會依其延遲多等一下。
+ */
+function checkReflexFinish(room, onAsyncUpdate, timedOut = false) {
   const gs = room.gameState;
   const { reflex } = gs;
   if (reflex.phase !== 'green') return;
 
-  if (reflex.order.length >= reflex.participants.length - 1) {
-    const remaining = reflex.participants.filter((p) => !reflex.order.includes(p.id));
-    for (const r of remaining) {
-      reflex.order.push(r.id);
+  const missing = reflex.participants.filter((p) => !reflex.order.includes(p.id));
+  if (missing.length > 1 && !timedOut) return;
+
+  if (missing.length === 1 && !timedOut) {
+    const slowest = reflex.reactions[reflex.order[reflex.order.length - 1]] || 0;
+    const waitMs = reflex.greenAt + slowest + getRtt(room, missing[0].id) - Date.now();
+    if (waitMs > 0) {
+      const timer = setTimeout(() => {
+        if (room.gameState !== gs || gs.status === 'finished') return;
+        checkReflexFinish(room, onAsyncUpdate);
+        if (onAsyncUpdate) onAsyncUpdate();
+      }, waitMs + 1);
+      room._reflexTimers.push(timer);
+      return;
     }
-    reflex.phase = 'finished';
-    const loserId = reflex.order[reflex.order.length - 1];
-    const loser = room.players.find((p) => p.id === loserId);
-    const ms = reflex.reactions[loserId];
-    finalizeRound(
-      room,
-      loserId,
-      ms !== undefined
-        ? `⚡ 反應最慢！${loser.name} 花了 ${ms}ms 才按下（全場最後）！`
-        : `⚡ 其他人全部閃電逃脫，還沒按到的 ${loser.name} 墊底買單！`
-    );
   }
+
+  for (const r of cryptoShuffle(missing)) reflex.order.push(r.id);
+  reflex.phase = 'finished';
+  const loserId = reflex.order[reflex.order.length - 1];
+  const loser = room.players.find((p) => p.id === loserId);
+  const ms = reflex.reactions[loserId];
+  finalizeRound(
+    room,
+    loserId,
+    ms !== undefined
+      ? `⚡ 反應最慢！${loser.name} 花了 ${ms}ms 才按下（全場最後）！`
+      : `⚡ 其他人全部閃電逃脫，還沒按到的 ${loser.name} 墊底買單！`
+  );
 }
 
 function actionReflex(room, actorId, action, payload, onAsyncUpdate) {
@@ -1873,6 +2001,12 @@ function actionReflex(room, actorId, action, payload, onAsyncUpdate) {
       rf.greenAt = Date.now();
       rf.lastLog = '🟢 綠燈！！快按逃脫！！';
       if (onAsyncUpdate) onAsyncUpdate();
+      setRoundTimer(
+        room,
+        GAME_TIMINGS.reflexMs,
+        () => checkReflexFinish(room, onAsyncUpdate, true),
+        onAsyncUpdate
+      );
 
       // 代打玩家模擬人類反應時間（380ms ~ 950ms）
       const proxies = rf.participants.filter((p) => p.isLocalProxy);
@@ -1888,9 +2022,8 @@ function actionReflex(room, actorId, action, payload, onAsyncUpdate) {
             return;
           }
           if (!room.gameState.reflex.order.includes(p.id)) {
-            room.gameState.reflex.reactions[p.id] = Date.now() - room.gameState.reflex.greenAt;
-            room.gameState.reflex.order.push(p.id);
-            checkReflexFinish(room);
+            recordReflexPress(room, room.gameState.reflex, p.id);
+            checkReflexFinish(room, onAsyncUpdate);
             if (onAsyncUpdate) onAsyncUpdate();
           }
         }, delay);
@@ -1924,10 +2057,8 @@ function actionReflex(room, actorId, action, payload, onAsyncUpdate) {
 
     if (reflex.phase === 'green') {
       if (reflex.order.includes(targetId)) return { ok: true };
-      const ms = Math.max(1, Date.now() - reflex.greenAt);
-      reflex.reactions[targetId] = ms;
-      reflex.order.push(targetId);
-      checkReflexFinish(room);
+      recordReflexPress(room, reflex, targetId);
+      checkReflexFinish(room, onAsyncUpdate);
       return { ok: true };
     }
 
@@ -1956,15 +2087,15 @@ function initRps(eligible) {
   };
 }
 
-function evaluateRpsRound(room) {
+function evaluateRpsRound(room, fillMissing = false) {
   const gs = room.gameState;
   const { rps } = gs;
 
-  // 若有代打玩家尚未出拳，自動代選隨機拳
+  // 代打或已離開的玩家自動出拳；倒數結束時所有未出拳者都由系統代選
   for (const pid of rps.activeIds) {
     if (!rps.picks[pid]) {
       const p = room.players.find((x) => x.id === pid);
-      if (p && p.isLocalProxy) {
+      if (fillMissing || !p || p.isLocalProxy || p.leaving) {
         rps.picks[pid] = RPS_CHOICES[cryptoInt(0, 2)];
       }
     }
@@ -2265,14 +2396,14 @@ function initMinority(eligible) {
   };
 }
 
-function evaluateMinorityRound(room) {
+function evaluateMinorityRound(room, fillMissing = false) {
   const gs = room.gameState;
   const { minority } = gs;
 
   for (const pid of minority.activeIds) {
     if (!minority.votes[pid]) {
       const p = room.players.find((x) => x.id === pid);
-      if (p && p.isLocalProxy) {
+      if (fillMissing || !p || p.isLocalProxy || p.leaving) {
         minority.votes[pid] = cryptoFloat() < 0.5 ? 'A' : 'B';
       }
     }

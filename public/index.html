@@ -2,8 +2,19 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>今天誰買單｜多人線上同樂版</title>
+  <meta name="description" content="聚餐誰買單？開房掃碼一起玩，20 種玩法依餐費與倍率決定由誰請客。" />
+  <meta name="theme-color" content="#d7362a" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="今天誰買單｜一起來抽" />
+  <meta property="og:description" content="點開輸入暱稱就能加入，20 種玩法一起決定今天誰請客。" />
+  <meta property="og:image" content="__ORIGIN__/icons/og.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icons/icon-180.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet" />
@@ -35,13 +46,13 @@
   <main class="container">
     <!-- 雲端連線／喚醒友善狀態列 -->
     <div id="connBanner" class="conn-banner hidden">
-      ⏳ 正在連線至遊戲伺服器（若為免費雲端首次開啟，喚醒約需 20～40 秒，請稍候）…
+      🔄 正在連線至遊戲伺服器…
     </div>
 
     <!-- ==================== 1. 大廳畫面 ==================== -->
     <section id="lobbyView" class="lobby-view">
       <div class="lobby-grid">
-        <div class="card lobby-card">
+        <div class="card lobby-card" id="createCard">
           <div class="card-tag">👑 當房主</div>
           <h2>建立新房間</h2>
           <p class="muted">產生專屬 4 碼房號與 QR Code，邀請現場或遠端朋友用手機一起加入。</p>
@@ -54,11 +65,11 @@
 
         <div class="card lobby-card">
           <div class="card-tag gold">🚪 加入戰局</div>
-          <h2>加入朋友的房間</h2>
-          <p class="muted">輸入房主提供的 4 碼房號，或直接透過分享連結一鍵入座。</p>
+          <h2 id="joinTitle">加入朋友的房間</h2>
+          <p id="joinDesc" class="muted">輸入房主提供的 4 碼房號，或直接透過分享連結一鍵入座。</p>
           <form id="joinRoomForm" class="stack-form">
             <div class="two-col-inputs">
-              <div>
+              <div class="join-code-field">
                 <label class="field-label" for="joinCodeInput">房號（4 碼）</label>
                 <input id="joinCodeInput" type="text" maxlength="6" placeholder="例如：A7K9" required class="uppercase-input" />
               </div>
@@ -69,6 +80,7 @@
             </div>
             <button type="submit" class="btn btn-gold btn-lg">🎯 立即加入房間</button>
           </form>
+          <button id="btnFullLobby" type="button" class="link-btn">改為自己開房或輸入其他房號</button>
         </div>
       </div>
 
@@ -135,7 +147,7 @@
         <!-- 多局決戰進度條 -->
         <div id="matchProgressBar" class="match-progress-bar hidden"></div>
 
-        <!-- 9 種遊戲動態渲染容器 -->
+        <!-- 20 種遊戲動態渲染容器 -->
         <div id="gameStage" class="game-stage">
           <div class="empty-stage">
             <div class="empty-emoji">🎉</div>
@@ -152,7 +164,9 @@
           <button id="btnRandomGame" class="btn btn-sm btn-gold host-only">🎲 隨機選玩法</button>
         </div>
 
+        <div id="gameCategories" class="pill-group game-categories"></div>
         <div id="gameTabs" class="game-tabs"></div>
+        <p id="gameDesc" class="muted small game-desc"></p>
 
         <div class="config-rows">
           <div class="config-group">
@@ -190,6 +204,7 @@
           </div>
         </div>
 
+        <p id="weightingNote" class="weighting-note hidden"></p>
         <div id="playerList" class="player-list"></div>
 
         <form id="addProxyForm" class="add-proxy-form host-only">

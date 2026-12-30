@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
-    "test": "node test/verify.mjs"
+    "test": "node test/verify.mjs && node test/resilience.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",

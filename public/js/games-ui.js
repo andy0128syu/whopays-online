@@ -9,8 +9,19 @@ const animMemory = {
   slotSpinKey: null,
   slotRaf: null,
   stopwatchKey: null,
-  stopwatchRaf: null
+  stopwatchRaf: null,
+  ladderRoundId: null,
+  ladderDrawnIds: new Set()
 };
+
+// 伺服器時間與本機時間的差（毫秒），由 app.js 連線後校正
+let clockOffsetMs = 0;
+export function setClockOffset(ms) {
+  clockOffsetMs = ms;
+}
+export function serverNow() {
+  return Date.now() + clockOffsetMs;
+}
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -22,17 +33,35 @@ function escapeHtml(str) {
 }
 
 function getPlayer(roomState, pid) {
-  return roomState.players.find((p) => p.id === pid);
+  return (
+    roomState.players.find((p) => p.id === pid) || { id: pid, name: '已離開', color: '#94a3b8' }
+  );
 }
 
 function canControl(roomState, meId, targetPid) {
   if (meId === targetPid) return true;
   if (meId === roomState.hostId) {
     const target = getPlayer(roomState, targetPid);
-    if (!target || target.isLocalProxy || !target.connected) return true;
+    if (target.isLocalProxy || !target.connected) return true;
   }
   return false;
 }
+
+function countdownHtml(deadlineAt) {
+  return deadlineAt
+    ? `<span class="count-tag" data-deadline="${deadlineAt}">⏳ ${secondsLeft(deadlineAt)} 秒後由系統代選</span>`
+    : '';
+}
+
+function secondsLeft(deadlineAt) {
+  return Math.max(0, Math.ceil((deadlineAt - serverNow()) / 1000));
+}
+
+setInterval(() => {
+  document.querySelectorAll('[data-deadline]').forEach((el) => {
+    el.textContent = `⏳ ${secondsLeft(Number(el.dataset.deadline))} 秒後由系統代選`;
+  });
+}, 250);
 
 export function resetAnimations() {
   if (animMemory.wheelRaf) cancelAnimationFrame(animMemory.wheelRaf);
@@ -180,12 +209,18 @@ function renderLadder(container, roomState, gs, meId, sendAction) {
     const y = rowY(r.row);
     svgLines += `<line x1="${colX(r.col)}" y1="${y}" x2="${colX(r.col + 1)}" y2="${y}" stroke="#cbd5e1" stroke-width="5" stroke-linecap="round" />`;
   }
+  if (animMemory.ladderRoundId !== gs.roundId) {
+    animMemory.ladderRoundId = gs.roundId;
+    animMemory.ladderDrawnIds = new Set();
+  }
   for (const pid of ladder.revealedIds) {
+    const isNew = !animMemory.ladderDrawnIds.has(pid);
+    animMemory.ladderDrawnIds.add(pid);
     const p = getPlayer(roomState, pid);
     const pts = ladder.revealedPaths[pid] || [];
     if (pts.length > 1) {
       const d = pts.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${colX(pt.col)} ${rowY(pt.row)}`).join(' ');
-      svgLines += `<path d="${d}" fill="none" stroke="${p?.color || '#d7362a'}" stroke-width="6" stroke-linejoin="round" stroke-linecap="round" opacity="0.92" />`;
+      svgLines += `<path class="${isNew ? 'ladder-path-draw' : ''}" pathLength="1" d="${d}" fill="none" stroke="${p?.color || '#d7362a'}" stroke-width="6" stroke-linejoin="round" stroke-linecap="round" opacity="0.92" />`;
     }
   }
 
@@ -326,13 +361,17 @@ function renderWheel(container, roomState, gs, meId, sendAction) {
     const t0 = performance.now();
     let lastTickStep = -1;
 
+    if (animMemory.wheelRaf) cancelAnimationFrame(animMemory.wheelRaf);
     const animate = (now) => {
+      // 舞台可能在旋轉途中被重繪，每一格都要畫在目前畫面上的那張畫布
+      const liveCanvas = container.querySelector('#wheelCanvas');
+      if (!liveCanvas) return;
       const elapsed = now - t0;
       const p = Math.min(1, elapsed / duration);
       const eased = 1 - Math.pow(1 - p, 4);
       const cur = startAngle + (endAngle - startAngle) * eased;
       animMemory.wheelAngle = cur;
-      drawWheelCanvas(canvas, wheel.remaining, cur);
+      drawWheelCanvas(liveCanvas, wheel.remaining, cur);
 
       const tickStep = Math.floor(cur / 36);
       if (tickStep !== lastTickStep) {
@@ -436,6 +475,13 @@ function renderPassword(container, roomState, gs, meId, sendAction) {
     )
     .join('');
 
+  // 重繪前先記住輸入到一半的數字
+  const prevInput = container.querySelector('#pwGuessInput');
+  const draft =
+    prevInput && prevInput.dataset.round === gs.roundId
+      ? { value: prevInput.value, focused: document.activeElement === prevInput }
+      : null;
+
   container.innerHTML = `
     <div class="turn-banner ${myTurn ? 'my-turn' : ''}">
       <span>🔢 ${gs.status === 'finished' ? '密碼已猜中！' : `輪到 <strong style="color:${currentPlayer?.color}">${escapeHtml(currentPlayer?.name)}</strong> 猜數字${myTurn ? '（輪到你啦！）' : ''}`}</span>
@@ -451,7 +497,7 @@ function renderPassword(container, roomState, gs, meId, sendAction) {
     ${
       gs.status !== 'finished'
         ? `<form id="pwGuessForm" class="password-input-row">
-            <input id="pwGuessInput" type="number" min="${password.min}" max="${password.max}" placeholder="輸入 ${password.min} ~ ${password.max}" ${myTurn ? '' : 'disabled'} required />
+            <input id="pwGuessInput" data-round="${gs.roundId}" type="number" inputmode="numeric" min="${password.min}" max="${password.max}" placeholder="輸入 ${password.min} ~ ${password.max}" ${myTurn ? '' : 'disabled'} required />
             <button type="submit" class="btn btn-primary" ${myTurn ? '' : 'disabled'}>猜！</button>
           </form>`
         : ''
@@ -469,6 +515,11 @@ function renderPassword(container, roomState, gs, meId, sendAction) {
 
   const form = container.querySelector('#pwGuessForm');
   if (form) {
+    const input = container.querySelector('#pwGuessInput');
+    if (draft && myTurn) {
+      input.value = draft.value;
+      if (draft.focused) input.focus();
+    }
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const val = Number(container.querySelector('#pwGuessInput').value);
@@ -755,8 +806,7 @@ function renderScratch(container, roomState, gs, meId, sendAction) {
   const { scratch } = gs;
   const isHost = meId === roomState.hostId;
 
-  const cardsHtml = scratch.cards
-    .map((c) => {
+  const cardViews = scratch.cards.map((c) => {
       const canScratch = !c.scratched && gs.status !== 'finished' && (canControl(roomState, meId, c.playerId) || isHost);
       const underText = !c.scratched
         ? '？？？'
@@ -765,8 +815,9 @@ function renderScratch(container, roomState, gs, meId, sendAction) {
           : '🎉 免單';
       const underCls = !c.scratched ? '' : c.outcome === 'loser' ? 'loser' : 'safe';
 
-      return `
-        <div class="scratch-card" style="border-top: 4px solid ${c.playerColor};">
+      const sig = `${c.scratched ? c.outcome : 'hidden'}_${canScratch ? 1 : 0}`;
+      const html = `
+        <div class="scratch-card" data-card="${c.playerId}" data-sig="${sig}" style="border-top: 4px solid ${c.playerColor};">
           <strong style="color:${c.playerColor};">${escapeHtml(c.playerName)}</strong>
           <div class="scratch-box">
             <div class="scratch-under ${underCls}">${underText}</div>
@@ -779,23 +830,30 @@ function renderScratch(container, roomState, gs, meId, sendAction) {
           }
         </div>
       `;
-    })
-    .join('');
+      return { pid: c.playerId, sig, html };
+    });
+
+  // 同一局只替換有變動的卡片，別人刮開時不會蓋回你刮到一半的銀漆
+  const root = container.querySelector('#scratchRoot');
+  if (root && root.dataset.round === gs.roundId && gs.status !== 'finished') {
+    for (const view of cardViews) {
+      const el = root.querySelector(`[data-card="${view.pid}"]`);
+      if (!el || el.dataset.sig === view.sig) continue;
+      el.insertAdjacentHTML('afterend', view.html);
+      const fresh = el.nextElementSibling;
+      el.remove();
+      bindScratchCard(fresh, sendAction);
+    }
+    return;
+  }
 
   container.innerHTML = `
     <div class="turn-banner">
       <span>🎫 每人一張刮刮卡，滑動刮開銀漆出現「買單」者中獎！</span>
       ${isHost && gs.status !== 'finished' ? `<button id="btnScratchAll" class="btn btn-sm btn-gold">✨ 全部刮開</button>` : ''}
     </div>
-    <div class="scratch-grid">${cardsHtml}</div>
+    <div id="scratchRoot" class="scratch-grid" data-round="${gs.roundId}">${cardViews.map((v) => v.html).join('')}</div>
   `;
-
-  container.querySelectorAll('.btn-quick-scratch').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      sound.click();
-      sendAction('scratchReveal', { playerId: btn.dataset.pid });
-    });
-  });
 
   const btnAll = container.querySelector('#btnScratchAll');
   if (btnAll) {
@@ -805,7 +863,18 @@ function renderScratch(container, roomState, gs, meId, sendAction) {
     });
   }
 
-  container.querySelectorAll('.scratch-canvas').forEach((canvas) => {
+  container.querySelectorAll('.scratch-card').forEach((el) => bindScratchCard(el, sendAction));
+}
+
+function bindScratchCard(cardEl, sendAction) {
+  cardEl.querySelectorAll('.btn-quick-scratch').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      sendAction('scratchReveal', { playerId: btn.dataset.pid });
+    });
+  });
+
+  cardEl.querySelectorAll('.scratch-canvas').forEach((canvas) => {
     const ctx = canvas.getContext('2d');
     const canScratch = canvas.dataset.can === '1';
     const pid = canvas.dataset.pid;
@@ -1192,7 +1261,7 @@ function renderStopwatch(container, roomState, gs, meId, sendAction) {
     const displayEl = container.querySelector('#swDisplay');
     const tickClock = () => {
       if (!displayEl || !document.body.contains(displayEl)) return;
-      const elapsed = Math.max(0, (Date.now() - stopwatch.startedAt) / 1000);
+      const elapsed = Math.max(0, (serverNow() - stopwatch.startedAt) / 1000);
       if (myRec) {
         displayEl.textContent = '🔒 已停錶';
         return;
@@ -1360,6 +1429,7 @@ function renderRps(container, roomState, gs, meId, sendAction) {
   container.innerHTML = `
     <div class="turn-banner ${inActive && !myLocked && gs.status !== 'finished' ? 'my-turn' : ''}">
       <span>✂️ 第 ${rps.subRound} 輪｜${escapeHtml(rps.lastLog)}</span>
+      ${countdownHtml(rps.deadlineAt)}
     </div>
     ${lastRevealHtml}
     ${
@@ -1370,7 +1440,7 @@ function renderRps(container, roomState, gs, meId, sendAction) {
             <button class="rps-btn" data-choice="paper" ${myLocked ? 'disabled' : ''}>🖐️<span>布</span></button>
           </div>`
         : gs.status !== 'finished'
-          ? `<p class="muted" style="text-align:center;font-weight:800;">🎉 你已經安全逃脫免單，安心觀戰中！</p>`
+          ? `<p class="muted" style="text-align:center;font-weight:800;">${gs.eligibleIds.includes(meId) ? '🎉 你已經安全逃脫免單，安心觀戰中！' : '👀 你沒有參加這一局，先觀戰，下一局再一起玩！'}</p>`
           : ''
     }
     <div class="sw-board" style="margin-top:12px;">${statusChips}</div>
@@ -1496,6 +1566,7 @@ function renderMinority(container, roomState, gs, meId, sendAction) {
   container.innerHTML = `
     <div class="turn-banner ${inActive && !myLocked && gs.status !== 'finished' ? 'my-turn' : ''}">
       <span>🎯 第 ${minority.subRound} 輪｜${escapeHtml(minority.lastLog)}</span>
+      ${countdownHtml(minority.deadlineAt)}
     </div>
     ${lastRevealHtml}
     ${
@@ -1505,7 +1576,7 @@ function renderMinority(container, roomState, gs, meId, sendAction) {
             <button class="minority-btn side-b" data-side="B" ${myLocked ? 'disabled' : ''}>${escapeHtml(theme.b)}</button>
           </div>`
         : gs.status !== 'finished'
-          ? `<p class="muted" style="text-align:center;font-weight:800;">🎉 你已作為少數派安全逃脫，安心吃瓜！</p>`
+          ? `<p class="muted" style="text-align:center;font-weight:800;">${gs.eligibleIds.includes(meId) ? '🎉 你已作為少數派安全逃脫，安心吃瓜！' : '👀 你沒有參加這一局，先觀戰，下一局再一起玩！'}</p>`
           : ''
     }
     <div class="sw-board" style="margin-top:12px;">${chips}</div>
