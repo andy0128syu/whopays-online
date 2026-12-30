@@ -1,27 +1,29 @@
 import { randomBytes } from 'node:crypto';
 import { cryptoInt, cryptoShuffle, computeEffectiveWeights } from './randomEngine.js';
 
+// category：luck 拼運氣｜turn 輪流挑戰｜skill 比反應心機
+// weighting：full 機率＝餐費 × 倍率｜partial 只影響難度或決勝｜none 完全不加權
 export const GAME_LIST = [
-  { id: 'ladder', name: '爬梯子', icon: '🪜', desc: '點擊上方名字沿梯子往下走，走到「買單」出口者中獎。' },
-  { id: 'wheel', name: '轉盤', icon: '🎡', desc: '扇形大小依餐費與倍率分配，支援一般決勝與淘汰制！' },
-  { id: 'cards', name: '抽牌', icon: '🃏', desc: '牌數對應參與人數，內藏 1 張「買單」牌，輪流翻開！' },
-  { id: 'password', name: '終極密碼', icon: '🔢', desc: '依序猜測縮小範圍，猜中隱藏數字者中獎（不套用倍率）。' },
-  { id: 'dice', name: '骰子比大小', icon: '🎲', desc: '每人擲兩顆骰子，總和最小者中獎（依餐費與倍率加權，平手延長賽）！' },
-  { id: 'horse', name: '賽馬', icon: '🏇', desc: '按鈕比手速狂點衝刺！最後一個衝過終點線的人買單！' },
-  { id: 'bomb', name: '炸彈傳遞', icon: '💣', desc: '引信長度未知，依序傳遞，在手中引爆者中獎！' },
-  { id: 'crocodile', name: '鱷魚拔牙', icon: '🐊', desc: '共 10 顆牙齒，輪流按壓，觸發鱷魚咬下者買單！' },
-  { id: 'scratch', name: '刮刮樂', icon: '🎫', desc: '每人一張刮刮卡，刮開銀漆出現「買單」者中獎！' },
-  { id: 'slot', name: '手動急煞拉霸', icon: '🎰', desc: '全場輪流親手急煞第 1、2、3 軸！連線出現最多者買單！' },
-  { id: 'roulette', name: '俄羅斯輪盤', icon: '🔫', desc: '左輪彈巢輪流扣板機或重轉彈巢，擊發實彈者買單！' },
-  { id: 'balloon', name: '充氣爆氣球', icon: '🎈', desc: '每回合自選打氣 1～3 下逼近極限，在手中撐爆者買單！' },
-  { id: 'stopwatch', name: '盲測讀秒', icon: '⏱️', desc: '計時隱藏後心算停錶，離目標秒數誤差最遠者買單！' },
-  { id: 'pirate', name: '海盜桶插劍', icon: '🏴‍☠️', desc: '12 洞海盜木桶輪流插劍，戳中機關彈飛海盜者買單！' },
-  { id: 'reflex', name: '閃電搶答', icon: '⚡', desc: '紅燈千萬別按！變綠燈瞬間比誰反應最快，最慢或偷跑者買單！' },
-  { id: 'rps', name: '猜拳淘汰賽', icon: '✂️', desc: '全員秘密出剪刀石頭布，贏的先逃脫，最後留下的輸家買單！' },
-  { id: 'minesweeper', name: '踩地雷棋盤', icon: '🚩', desc: '16 格暗雷棋盤輪流點開探索，踩到隱藏地雷引爆者買單！' },
-  { id: 'highcard', name: '撲克比大小', icon: '♠️', desc: '每人親手抽一張撲克牌（A最小～K最大），點數最小者買單！' },
-  { id: 'minority', name: '少數決心理戰', icon: '🎯', desc: '全員秘密紅藍二選一！少數派先逃脫，剩下最後一人買單！' },
-  { id: 'potion', name: '毒藥試飲', icon: '🧪', desc: '挑一瓶神秘藥水一口乾掉，喝到隱藏買單毒藥者中獎！' }
+  { id: 'ladder', category: 'luck', weighting: 'full', name: '爬梯子', icon: '🪜', desc: '點擊上方名字沿梯子往下走，走到「買單」出口者中獎。' },
+  { id: 'wheel', category: 'luck', weighting: 'full', name: '轉盤', icon: '🎡', desc: '扇形大小依餐費與倍率分配，支援一般決勝與淘汰制！' },
+  { id: 'cards', category: 'luck', weighting: 'full', name: '抽牌', icon: '🃏', desc: '牌數對應參與人數，內藏 1 張「買單」牌，輪流翻開！' },
+  { id: 'password', category: 'turn', weighting: 'none', name: '終極密碼', icon: '🔢', desc: '依序猜測縮小範圍，猜中隱藏數字者中獎（不套用倍率）。' },
+  { id: 'dice', category: 'luck', weighting: 'full', name: '骰子比大小', icon: '🎲', desc: '每人擲兩顆骰子，總和最小者中獎（依餐費與倍率加權，平手延長賽）！' },
+  { id: 'horse', category: 'skill', weighting: 'partial', name: '賽馬', icon: '🏇', desc: '按鈕比手速狂點衝刺！最後一個衝過終點線的人買單！' },
+  { id: 'bomb', category: 'turn', weighting: 'full', name: '炸彈傳遞', icon: '💣', desc: '引信長度未知，依序傳遞，在手中引爆者中獎！' },
+  { id: 'crocodile', category: 'turn', weighting: 'full', name: '鱷魚拔牙', icon: '🐊', desc: '共 10 顆牙齒，輪流按壓，觸發鱷魚咬下者買單！' },
+  { id: 'scratch', category: 'luck', weighting: 'full', name: '刮刮樂', icon: '🎫', desc: '每人一張刮刮卡，刮開銀漆出現「買單」者中獎！' },
+  { id: 'slot', category: 'luck', weighting: 'full', name: '手動急煞拉霸', icon: '🎰', desc: '全場輪流親手急煞第 1、2、3 軸！連線出現最多者買單！' },
+  { id: 'roulette', category: 'turn', weighting: 'full', name: '俄羅斯輪盤', icon: '🔫', desc: '左輪彈巢輪流扣板機或重轉彈巢，擊發實彈者買單！' },
+  { id: 'balloon', category: 'turn', weighting: 'full', name: '充氣爆氣球', icon: '🎈', desc: '每回合自選打氣 1～3 下逼近極限，在手中撐爆者買單！' },
+  { id: 'stopwatch', category: 'skill', weighting: 'partial', name: '盲測讀秒', icon: '⏱️', desc: '計時隱藏後心算停錶，離目標秒數誤差最遠者買單！' },
+  { id: 'pirate', category: 'turn', weighting: 'full', name: '海盜桶插劍', icon: '🏴‍☠️', desc: '12 洞海盜木桶輪流插劍，戳中機關彈飛海盜者買單！' },
+  { id: 'reflex', category: 'skill', weighting: 'none', name: '閃電搶答', icon: '⚡', desc: '紅燈千萬別按！變綠燈瞬間比誰反應最快，最慢或偷跑者買單！' },
+  { id: 'rps', category: 'skill', weighting: 'none', name: '猜拳淘汰賽', icon: '✂️', desc: '全員秘密出剪刀石頭布，贏的先逃脫，最後留下的輸家買單！' },
+  { id: 'minesweeper', category: 'turn', weighting: 'full', name: '踩地雷棋盤', icon: '🚩', desc: '16 格暗雷棋盤輪流點開探索，踩到隱藏地雷引爆者買單！' },
+  { id: 'highcard', category: 'luck', weighting: 'full', name: '撲克比大小', icon: '♠️', desc: '每人親手抽一張撲克牌（A最小～K最大），點數最小者買單！' },
+  { id: 'minority', category: 'skill', weighting: 'partial', name: '少數決心理戰', icon: '🎯', desc: '全員秘密紅藍二選一！少數派先逃脫，剩下最後一人買單！' },
+  { id: 'potion', category: 'turn', weighting: 'full', name: '毒藥試飲', icon: '🧪', desc: '挑一瓶神秘藥水一口乾掉，喝到隱藏買單毒藥者中獎！' }
 ];
 
 export const MULTIPLIER_STEPS = [0, 0.5, 1, 1.5, 2, 3, 5];
@@ -133,7 +135,7 @@ export function joinRoom(code, { name, socketId, token }) {
 
   if (token) {
     const existing = room.players.find((p) => p.token === token);
-    if (existing) {
+    if (existing && !existing.leaving) {
       existing.connected = true;
       existing.socketId = socketId;
       room.updatedAt = Date.now();
@@ -141,6 +143,7 @@ export function joinRoom(code, { name, socketId, token }) {
     }
   }
 
+  if (!isRoundActive(room)) purgeLeavingPlayers(room);
   if (room.players.length >= 10) {
     return { error: '房間已滿（上限 10 人）。' };
   }
@@ -219,12 +222,48 @@ export function removePlayer(room, targetPlayerId) {
   if (room.players.length <= 1) {
     return { error: '房間內至少需要保留 1 位玩家。' };
   }
-  const [removed] = room.players.splice(idx, 1);
+  const removed = room.players[idx];
+  if (isRoundActive(room) && room.gameState.eligibleIds.includes(removed.id)) {
+    // 本局仍需要這位玩家的資料：先標記離開，由房主或系統代打，結算後才真正移除
+    removed.leaving = true;
+    removed.connected = false;
+    removed.socketId = null;
+    removed.token = randomBytes(12).toString('hex');
+  } else {
+    room.players.splice(idx, 1);
+  }
   if (removed.id === room.hostId) {
     assignNewHost(room);
   }
   room.updatedAt = Date.now();
-  return { removed };
+  return { removed, deferred: Boolean(removed.leaving) };
+}
+
+export function isRoundActive(room) {
+  return Boolean(room.gameState && room.gameState.status !== 'finished');
+}
+
+export function purgeLeavingPlayers(room) {
+  room.players = room.players.filter((p) => !p.leaving);
+}
+
+export function deleteRoom(room) {
+  rooms.delete(room.code);
+}
+
+export function transferHost(room, targetPlayerId) {
+  const target = room.players.find((p) => p.id === targetPlayerId);
+  if (!target || target.isLocalProxy || target.leaving || !target.connected) {
+    return { error: '只能移交給目前在線的玩家。' };
+  }
+  setHost(room, target);
+  room.updatedAt = Date.now();
+  return { host: target };
+}
+
+function setHost(room, player) {
+  for (const p of room.players) p.isHost = p.id === player?.id;
+  room.hostId = player ? player.id : null;
 }
 
 export function handleDisconnect(socketId) {
@@ -240,12 +279,9 @@ export function handleDisconnect(socketId) {
 }
 
 export function assignNewHost(room) {
-  const nextOnline = room.players.find((p) => !p.isLocalProxy && p.connected);
-  const fallback = nextOnline || room.players.find((p) => !p.isLocalProxy) || room.players[0];
-  for (const p of room.players) {
-    p.isHost = fallback ? p.id === fallback.id : false;
-  }
-  room.hostId = fallback ? fallback.id : null;
+  const candidates = room.players.filter((p) => !p.leaving);
+  const nextOnline = candidates.find((p) => !p.isLocalProxy && p.connected);
+  setHost(room, nextOnline || candidates.find((p) => !p.isLocalProxy) || candidates[0]);
 }
 
 export function updateMultiplier(room, playerId, deltaOrValue, isExact = false) {
@@ -291,7 +327,8 @@ export function shufflePlayersOrder(room) {
 }
 
 export function clearProxyPlayers(room) {
-  room.players = room.players.filter((p) => !p.isLocalProxy || p.id === room.hostId);
+  const proxies = room.players.filter((p) => p.isLocalProxy && p.id !== room.hostId);
+  for (const p of proxies) removePlayer(room, p.id);
   room.updatedAt = Date.now();
 }
 
@@ -308,6 +345,7 @@ export function resetMatchProgress(room) {
     finishedMatch: false
   };
   room.gameState = null;
+  purgeLeavingPlayers(room);
   room.updatedAt = Date.now();
 }
 
@@ -351,7 +389,8 @@ export function serializeRoomForClient(room, sanitizeGameFn) {
       displayedProb: displayedProbs[p.id] ?? 0,
       isHost: p.isHost,
       isLocalProxy: p.isLocalProxy,
-      connected: p.connected
+      connected: p.connected,
+      leaving: Boolean(p.leaving)
     })),
     matchConfig: { ...room.matchConfig },
     matchState: {
@@ -362,8 +401,7 @@ export function serializeRoomForClient(room, sanitizeGameFn) {
     },
     gameState: room.gameState ? sanitizeGameFn(room.gameState) : null,
     totalPayCounts: { ...room.totalPayCounts },
-    history: room.history.slice(0, 30),
-    gameList: GAME_LIST
+    history: room.history.slice(0, 30)
   };
 }
 

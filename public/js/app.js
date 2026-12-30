@@ -1,5 +1,5 @@
 import { sound } from './sound.js';
-import { renderGameStage, resetAnimations } from './games-ui.js';
+import { renderGameStage, resetAnimations, setClockOffset } from './games-ui.js';
 
 const socket = io();
 
@@ -9,6 +9,73 @@ let myPlayerId = null;
 let myToken = null;
 let roomState = null;
 let lastShownModalKey = null;
+let modalTimer = null;
+let gameList = [];
+let gameCategory = null; // null 時跟著目前選的玩法
+let lastStageKey = null;
+let lastTabsKey = null;
+let showFullLobby = false;
+
+const GAME_CATEGORIES = [
+  { id: 'luck', label: '🍀 拼運氣' },
+  { id: 'turn', label: '😱 輪流挑戰' },
+  { id: 'skill', label: '⚡ 比反應心機' }
+];
+
+// 結果視窗延後多久彈出，讓大家先看完開獎畫面
+const RESULT_DELAY_MS = { ladder: 1900, wheel: 700 };
+const DEFAULT_RESULT_DELAY_MS = 900;
+
+function formatMoney(amount) {
+  return `$${Number(amount || 0).toLocaleString()}`;
+}
+
+function getUrlRoom() {
+  return (new URLSearchParams(window.location.search).get('room') || '')
+    .trim()
+    .toUpperCase()
+    .slice(0, 6);
+}
+
+/** 進房成功後的共同處理 */
+function enterRoom(res) {
+  myPlayerId = res.playerId;
+  myToken = res.token;
+  gameList = res.gameList || gameList;
+  gameCategory = null;
+  lastStageKey = null;
+  lastTabsKey = null;
+  roomState = res.state;
+}
+
+/** 離開、被移出或房間消失時，回到大廳 */
+function exitRoom() {
+  clearSession();
+  resetAnimations();
+  clearTimeout(modalTimer);
+  document.getElementById('resultModal').classList.add('hidden');
+  document.getElementById('qrModal').classList.add('hidden');
+  roomState = null;
+  myPlayerId = null;
+  myToken = null;
+  lastStageKey = null;
+  window.history.replaceState({}, '', '/');
+  document.getElementById('joinCodeInput').value = '';
+  renderAll();
+}
+
+/** 用邀請連結開啟時，只顯示加入這個房間需要的欄位 */
+function renderLobbyMode() {
+  const urlRoom = getUrlRoom();
+  const inviteMode = Boolean(urlRoom) && !showFullLobby;
+  document.getElementById('lobbyView').classList.toggle('invite-mode', inviteMode);
+  document.getElementById('joinTitle').textContent = inviteMode
+    ? `加入房間 ${urlRoom}`
+    : '加入朋友的房間';
+  document.getElementById('joinDesc').textContent = inviteMode
+    ? '朋友邀請你一起玩，輸入暱稱就能入座。'
+    : '輸入房主提供的 4 碼房號，或直接透過分享連結一鍵入座。';
+}
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -75,6 +142,14 @@ function sendGameAction(action, payload = {}) {
   });
 }
 
+/** 用使用者手機的時區顯示時間（雲端伺服器通常是 UTC） */
+function formatTime(item) {
+  if (!item.at) return item.timestamp;
+  const d = new Date(item.at);
+  const two = (n) => String(n).padStart(2, '0');
+  return `${two(d.getMonth() + 1)}/${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
 function formatMultiplier(m) {
   if (m === 0) return '🎂 壽星';
   return `${m}×`;
@@ -92,6 +167,7 @@ function renderAll() {
     roomView.classList.add('hidden');
     btnQrModal.classList.add('hidden');
     btnLeaveRoom.classList.add('hidden');
+    renderLobbyMode();
     return;
   }
 
@@ -134,7 +210,7 @@ function renderAll() {
       !isHost || roomState.matchConfig.winMode === 'single'
     );
   } else {
-    const selectedMeta = roomState.gameList.find(
+    const selectedMeta = gameList.find(
       (g) => g.id === roomState.matchConfig.selectedGame
     );
     stageTitle.textContent = selectedMeta
@@ -164,30 +240,18 @@ function renderAll() {
     progressEl.classList.add('hidden');
   }
 
-  // 渲染 9 種遊戲舞台
-  renderGameStage(document.getElementById('gameStage'), roomState, myPlayerId, sendGameAction);
+  // 只有遊戲內容或玩家身分改變時才重繪舞台；別人改餐費不該打斷動畫或輸入
+  const stageKey = JSON.stringify([
+    gs,
+    roomState.hostId,
+    roomState.players.map((p) => [p.id, p.name, p.color, p.connected, p.isLocalProxy])
+  ]);
+  if (stageKey !== lastStageKey) {
+    lastStageKey = stageKey;
+    renderGameStage(document.getElementById('gameStage'), roomState, myPlayerId, sendGameAction);
+  }
 
-  // 渲染玩法分頁
-  const tabsEl = document.getElementById('gameTabs');
-  tabsEl.innerHTML = roomState.gameList
-    .map(
-      (g) => `
-      <button class="game-tab-btn ${roomState.matchConfig.selectedGame === g.id ? 'active' : ''}" data-game="${g.id}" ${isHost ? '' : 'disabled'}>
-        <span class="tab-icon">${g.icon}</span>
-        <span>${escapeHtml(g.name)}</span>
-      </button>`
-    )
-    .join('');
-
-  tabsEl.querySelectorAll('.game-tab-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (!isHost) return;
-      sound.click();
-      socket.emit('room:updateConfig', {
-        matchConfig: { selectedGame: btn.dataset.game }
-      });
-    });
-  });
+  renderGameTabs(isHost);
 
   // 勝負條件 / 切換模式按鈕狀態
   document.querySelectorAll('#winModeGroup .pill-btn').forEach((btn) => {
@@ -217,15 +281,28 @@ function renderAll() {
     document.activeElement.classList &&
     document.activeElement.classList.contains('meal-cost-input');
 
+  // 不是每種玩法都照餐費加權，機率欄要跟著目前的玩法說明
+  const activeGameId =
+    gs && gs.status !== 'finished' ? gs.gameType : roomState.matchConfig.selectedGame;
+  const weighting = gameList.find((g) => g.id === activeGameId)?.weighting || 'full';
+  const weightingNote = document.getElementById('weightingNote');
+  weightingNote.classList.toggle('hidden', weighting === 'full');
+  weightingNote.textContent =
+    weighting === 'none'
+      ? '⚖️ 本玩法不依餐費與倍率加權，每個人條件相同。'
+      : '⚖️ 本玩法主要靠實力，餐費與倍率只影響難度或最後決勝，因此不顯示機率。';
+
   const playerListEl = document.getElementById('playerList');
   if (!isEditingMeal) {
     playerListEl.innerHTML = roomState.players
       .map((p) => {
-        const probText = `${p.displayedProb}%`;
+        const probText = weighting === 'full' || p.multiplier === 0 ? `${p.displayedProb}%` : '—';
         const canEditMeal = isHost || p.id === myPlayerId;
         const mealPlaceholder =
           roomState.hasAnyMealCost && p.multiplier > 0 && !p.mealCost ? '均價' : '餐費';
-        const statusHtml = p.isLocalProxy
+        const statusHtml = p.leaving
+          ? '<span class="status-tag">本局後離開</span>'
+          : p.isLocalProxy
           ? '<span class="status-tag">代打</span>'
           : p.connected
             ? '<span class="status-tag online">● 在線</span>'
@@ -267,7 +344,12 @@ function renderAll() {
               }
               <span class="prob-label" title="單局中獎機率">${probText}</span>
               ${
-                isHost && roomState.players.length > 1 && p.id !== myPlayerId
+                isHost && p.id !== myPlayerId && !p.isLocalProxy && p.connected && !p.leaving
+                  ? `<button class="host-btn" data-hpid="${p.id}" title="移交房主給 ${escapeHtml(p.name)}" aria-label="移交房主給 ${escapeHtml(p.name)}">👑</button>`
+                  : ''
+              }
+              ${
+                isHost && roomState.players.length > 1 && p.id !== myPlayerId && !p.leaving
                   ? `<button class="remove-btn" data-rpid="${p.id}" title="移除玩家">×</button>`
                   : ''
               }
@@ -297,6 +379,16 @@ function renderAll() {
         socket.emit('room:updateMultiplier', {
           playerId: btn.dataset.mpid,
           delta: Number(btn.dataset.delta)
+        });
+      });
+    });
+
+    playerListEl.querySelectorAll('.host-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = roomState?.players.find((p) => p.id === btn.dataset.hpid);
+        if (!target || !window.confirm(`確定要把房主移交給 ${target.name} 嗎？`)) return;
+        socket.emit('room:transferHost', { playerId: target.id }, (res) => {
+          if (res && !res.ok) showToast(res.error, true);
         });
       });
     });
@@ -347,7 +439,7 @@ function renderAll() {
         (h) => `
           <div class="history-item">
             <div><strong>${escapeHtml(h.payer?.name || '')} 買單</strong></div>
-            <div class="history-meta">${escapeHtml(h.gameName)}｜${escapeHtml(h.timestamp)}</div>
+            <div class="history-meta">${escapeHtml(h.gameName)}｜${escapeHtml(formatTime(h))}${h.totalMealCost > 0 ? `｜${formatMoney(h.totalMealCost)}` : ''}</div>
           </div>`
       )
       .join('');
@@ -358,10 +450,69 @@ function renderAll() {
     const modalKey = `${roomState.code}_${gs.roundNumber}_${gs.roundId}`;
     if (lastShownModalKey !== modalKey) {
       lastShownModalKey = modalKey;
-      sound.revealLoser();
-      openResultModal(gs);
+      clearTimeout(modalTimer);
+      modalTimer = setTimeout(() => {
+        if (roomState?.gameState?.roundId !== gs.roundId) return;
+        sound.revealLoser();
+        openResultModal(gs);
+      }, RESULT_DELAY_MS[gs.gameType] ?? DEFAULT_RESULT_DELAY_MS);
     }
+  } else {
+    // 房主已開新局，舊的結果視窗不要擋住畫面
+    clearTimeout(modalTimer);
+    document.getElementById('resultModal').classList.add('hidden');
   }
+}
+
+/** 房主可分類挑選玩法；其他人只看目前選定的玩法 */
+function renderGameTabs(isHost) {
+  const selectedId = roomState.matchConfig.selectedGame;
+  const selected = gameList.find((g) => g.id === selectedId);
+  const category = gameCategory || selected?.category || 'luck';
+  const key = [isHost, selectedId, category].join('|');
+  if (key === lastTabsKey) return;
+  lastTabsKey = key;
+
+  const tabsEl = document.getElementById('gameTabs');
+  const catsEl = document.getElementById('gameCategories');
+  catsEl.classList.toggle('hidden', !isHost);
+  document.getElementById('gameDesc').textContent = selected
+    ? `${selected.icon} ${selected.name}：${selected.desc}`
+    : '';
+
+  if (!isHost) {
+    tabsEl.innerHTML = '';
+    return;
+  }
+
+  catsEl.innerHTML = GAME_CATEGORIES.map(
+    (c) =>
+      `<button class="pill-btn ${c.id === category ? 'active' : ''}" data-category="${c.id}">${c.label}</button>`
+  ).join('');
+  catsEl.querySelectorAll('[data-category]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      gameCategory = btn.dataset.category;
+      renderGameTabs(true);
+    });
+  });
+
+  tabsEl.innerHTML = gameList
+    .filter((g) => g.category === category)
+    .map(
+      (g) => `
+      <button class="game-tab-btn ${g.id === selectedId ? 'active' : ''}" data-game="${g.id}">
+        <span class="tab-icon">${g.icon}</span>
+        <span>${escapeHtml(g.name)}</span>
+      </button>`
+    )
+    .join('');
+  tabsEl.querySelectorAll('.game-tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sound.click();
+      socket.emit('room:updateConfig', { matchConfig: { selectedGame: btn.dataset.game } });
+    });
+  });
 }
 
 function openResultModal(gs) {
@@ -381,6 +532,7 @@ function openResultModal(gs) {
   body.innerHTML = `
     <div class="modal-loser-name">${escapeHtml(r.payer.name)}</div>
     <div style="font-weight:800;font-size:1.08rem;margin-bottom:8px;">${subStatus}</div>
+    ${r.matchFinished && r.totalMealCost > 0 ? `<div class="modal-amount">本桌共 ${formatMoney(r.totalMealCost)}</div>` : ''}
     <p class="muted small" style="margin:6px 0;">${escapeHtml(r.reason)}</p>
   `;
 
@@ -396,9 +548,7 @@ document.getElementById('createRoomForm').addEventListener('submit', (e) => {
   sound.click();
   socket.emit('room:create', { hostName }, (res) => {
     if (!res?.ok) return showToast(res?.error || '建房失敗', true);
-    myPlayerId = res.playerId;
-    myToken = res.token;
-    roomState = res.state;
+    enterRoom(res);
     saveSession(res.roomCode, myPlayerId, myToken, hostName);
     window.history.replaceState({}, '', `?room=${res.roomCode}`);
     renderAll();
@@ -414,13 +564,16 @@ document.getElementById('joinRoomForm').addEventListener('submit', (e) => {
   sound.click();
   socket.emit('room:join', { code, name }, (res) => {
     if (!res?.ok) return showToast(res?.error || '加入失敗', true);
-    myPlayerId = res.playerId;
-    myToken = res.token;
-    roomState = res.state;
+    enterRoom(res);
     saveSession(res.roomCode, myPlayerId, myToken, name);
     window.history.replaceState({}, '', `?room=${res.roomCode}`);
     renderAll();
   });
+});
+
+document.getElementById('btnFullLobby').addEventListener('click', () => {
+  showFullLobby = true;
+  renderLobbyMode();
 });
 
 document.getElementById('btnSoundToggle').addEventListener('click', (e) => {
@@ -430,25 +583,25 @@ document.getElementById('btnSoundToggle').addEventListener('click', (e) => {
 });
 
 document.getElementById('btnLeaveRoom').addEventListener('click', () => {
-  clearSession();
-  resetAnimations();
-  roomState = null;
-  myPlayerId = null;
-  myToken = null;
-  window.history.replaceState({}, '', '/');
-  socket.disconnect();
-  socket.connect();
-  renderAll();
+  if (socket.connected) socket.emit('room:leave', {});
+  exitRoom();
 });
 
-document.getElementById('btnStartRound').addEventListener('click', () => {
+/** 進行中的一局要先確認才會作廢 */
+function startRound() {
+  const gs = roomState?.gameState;
+  const active = Boolean(gs) && gs.status !== 'finished';
+  if (active && !window.confirm('本局還沒結束，確定要作廢並重新出題嗎？全房間都會收到通知。')) return;
   sound.click();
-  socket.emit('game:start', {}, (res) => {
+  socket.emit('game:start', { restart: active }, (res) => {
     if (res && !res.ok) showToast(res.error, true);
   });
-});
+}
+
+document.getElementById('btnStartRound').addEventListener('click', startRound);
 
 document.getElementById('btnResetMatch').addEventListener('click', () => {
+  if (!window.confirm('確定要重新開戰嗎？目前累計的中獎次數會歸零。')) return;
   sound.click();
   socket.emit('room:resetMatch', {});
 });
@@ -456,8 +609,9 @@ document.getElementById('btnResetMatch').addEventListener('click', () => {
 document.getElementById('btnRandomGame').addEventListener('click', () => {
   if (!roomState) return;
   sound.click();
-  const list = roomState.gameList;
+  const list = gameList;
   const pick = list[Math.floor(Math.random() * list.length)];
+  gameCategory = null;
   socket.emit('room:updateConfig', { matchConfig: { selectedGame: pick.id } });
   showToast(`🎲 隨機選中：${pick.icon} ${pick.name}`);
 });
@@ -528,10 +682,7 @@ document.getElementById('btnModalClose').addEventListener('click', () => {
 
 document.getElementById('btnModalNext').addEventListener('click', () => {
   document.getElementById('resultModal').classList.add('hidden');
-  sound.click();
-  socket.emit('game:start', {}, (res) => {
-    if (res && !res.ok) showToast(res.error, true);
-  });
+  startRound();
 });
 
 async function getShareUrl() {
@@ -593,22 +744,62 @@ document.getElementById('btnQrClose').addEventListener('click', () => {
 
 /* ==================== Socket.IO 監聽 ==================== */
 const connBanner = document.getElementById('connBanner');
-let connDelayTimer = setTimeout(() => {
-  if (!socket.connected && connBanner) {
-    connBanner.classList.remove('hidden');
-  }
-}, 1400);
+const lobbyButtons = document.querySelectorAll('#createRoomForm button, #joinRoomForm button');
+let waitingSince = Date.now();
+let connTimer = null;
 
-socket.on('disconnect', () => {
-  if (connBanner) {
-    connBanner.textContent = '🔄 與伺服器連線中斷，正在自動重新連線…';
+/** 等待連線時顯示已等秒數，並停用按鈕避免重複送出 */
+function showConnecting() {
+  waitingSince = Date.now();
+  lobbyButtons.forEach((b) => (b.disabled = true));
+  clearInterval(connTimer);
+  connTimer = setInterval(() => {
+    const sec = Math.floor((Date.now() - waitingSince) / 1000);
+    if (sec < 1) return;
+    connBanner.textContent =
+      sec < 6
+        ? '🔄 正在連線至遊戲伺服器…'
+        : `⏳ 伺服器可能正在喚醒，通常約需一分鐘，已等待 ${sec} 秒…`;
     connBanner.classList.remove('hidden');
-  }
-});
+  }, 500);
+}
+
+function hideConnecting() {
+  clearInterval(connTimer);
+  connBanner.classList.add('hidden');
+  lobbyButtons.forEach((b) => (b.disabled = false));
+}
+
+/** 取往返最短的一次估算與伺服器的時差 */
+function syncClock() {
+  let bestRtt = Infinity;
+  const sample = (left) => {
+    const t0 = Date.now();
+    socket.emit('time:sync', {}, (res) => {
+      const rtt = Date.now() - t0;
+      if (res?.now && rtt < bestRtt) {
+        bestRtt = rtt;
+        setClockOffset(res.now + rtt / 2 - Date.now());
+      }
+      if (left > 1) sample(left - 1);
+    });
+  };
+  sample(3);
+}
+
+showConnecting();
+socket.on('disconnect', showConnecting);
+socket.on('latency:ping', (ack) => ack?.());
 
 socket.on('room:state', (state) => {
+  if (!myPlayerId) return; // 尚未完成加入，或已離開房間
   roomState = state;
   renderAll();
+});
+
+socket.on('room:kicked', () => {
+  exitRoom();
+  showToast('你已被房主移出房間。', true);
 });
 
 socket.on('party:toast', ({ text }) => {
@@ -620,10 +811,9 @@ socket.on('party:emote', (payload) => {
 });
 
 socket.on('connect', () => {
-  clearTimeout(connDelayTimer);
-  if (connBanner) connBanner.classList.add('hidden');
-  const params = new URLSearchParams(window.location.search);
-  const urlRoom = (params.get('room') || '').trim().toUpperCase();
+  hideConnecting();
+  syncClock();
+  const urlRoom = getUrlRoom();
   const saved = loadSession();
 
   if (urlRoom) {
@@ -636,10 +826,11 @@ socket.on('connect', () => {
       { code: saved.code, name: saved.name, token: saved.token },
       (res) => {
         if (res?.ok) {
-          myPlayerId = res.playerId;
-          myToken = res.token;
-          roomState = res.state;
+          enterRoom(res);
           renderAll();
+        } else if (roomState) {
+          exitRoom();
+          showToast('這個房間已經不存在，可能是伺服器重新啟動了，請重新開房。', true);
         } else {
           clearSession();
         }
@@ -649,3 +840,4 @@ socket.on('connect', () => {
 });
 
 renderAll();
+if (getUrlRoom() && !loadSession()) document.getElementById('joinNameInput').focus();
